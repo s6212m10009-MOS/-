@@ -1,0 +1,731 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<title>render</title>
+<style>
+  @font-face { font-family: 'Kanit'; font-weight: 700; src: url('Kanit-Bold.ttf'); }
+  @font-face { font-family: 'Kanit'; font-weight: 600; src: url('Kanit-SemiBold.ttf'); }
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="out" width="1080" height="1920"></canvas>
+<script type="module">
+import * as THREE from './three.module.js';
+
+const W = 1080, H = 1920;
+const N = 512;                 // DEM grid
+const S = (await fetch('meta.json').then(r => r.ok ? r.json() : { S: 37.09 })).S;   // ขนาดพื้นที่ (กม.) จาก prepare_web.py
+const EX = 1.6;                // ขยายความสูง
+const CH = 0.2;                // สเกลตัวละคร (1 หน่วยตัวละคร = 0.2 กม.)
+
+// ================================================================ data
+const [demBuf, tl] = await Promise.all([
+  fetch('dem512.f32').then(r => r.arrayBuffer()),
+  fetch('/timeline.json').then(r => r.json()),
+]);
+const dem = new Float32Array(demBuf);
+let hmin = Infinity, hmax = -Infinity, imax = 0;
+for (let i = 0; i < dem.length; i++) {
+  if (dem[i] < hmin) hmin = dem[i];
+  if (dem[i] > hmax) { hmax = dem[i]; imax = i; }
+}
+const cellXZ = i => [((i % N) / (N - 1) - 0.5) * S, (Math.floor(i / N) / (N - 1) - 0.5) * S];
+const Y = h => h / 1000 * EX;
+function hAt(x, z) {                 // ความสูง (เมตร) ที่จุด x,z แบบ bilinear
+  const fx = clamp((x / S + 0.5) * (N - 1), 0, N - 1.001), fz = clamp((z / S + 0.5) * (N - 1), 0, N - 1.001);
+  const x0 = Math.floor(fx), z0 = Math.floor(fz), u = fx - x0, v = fz - z0;
+  const a = dem[z0 * N + x0], b = dem[z0 * N + x0 + 1], c = dem[(z0 + 1) * N + x0], d = dem[(z0 + 1) * N + x0 + 1];
+  return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+}
+const ground = (x, z) => new THREE.Vector3(x, Y(hAt(x, z)), z);
+function clamp(x, a = 0, b = 1) { return Math.min(b, Math.max(a, x)); }
+
+const [sx, sz] = cellXZ(imax);
+const SUMMIT = new THREE.Vector3(sx, Y(hmax), sz);
+let lowI = 0, best = Infinity;
+for (let i = 0; i < dem.length; i++) {
+  if (dem[i] > 280 && dem[i] < 330) {
+    const [x, z] = cellXZ(i); const d = (x - sx) ** 2 + (z - sz) ** 2;
+    if (d < best) { best = d; lowI = i; }
+  }
+}
+const [lx, lz] = cellXZ(lowI);
+const LOW = new THREE.Vector3(lx, Y(dem[lowI]), lz);
+// ความสูงที่ใช้ในป้าย/กราฟ (ปัดเป็นตัวเลขสวย) — มาจากข้อมูลจริง ไม่ฮาร์ดโค้ด
+const HTOP = Math.round(hmax), HLOW = Math.round(dem[lowI] / 50) * 50;
+const fmtM = h => Math.round(h).toLocaleString('en-US') + ' ม.';
+const SEA_LEVEL = HLOW + (HTOP - HLOW) * 0.45;   // ระดับทะเลหมอก
+
+// ทิศที่พื้นลาดลงมากที่สุดจากยอด -> ใช้วางกล้องมุมต่ำโดยไม่ชนภูเขา
+let baseAz = 0, lowest = Infinity;
+for (let a = 0; a < 360; a += 5) {
+  const r = a * Math.PI / 180; let s = 0;
+  for (const d of [0.8, 1.4, 2.0]) s += hAt(sx + Math.sin(r) * d, sz + Math.cos(r) * d);
+  if (s < lowest) { lowest = s; baseAz = a; }
+}
+const dirAz = (a, d) => [Math.sin(a * Math.PI / 180) * d, Math.cos(a * Math.PI / 180) * d];
+// ตำแหน่งตัวละคร / สถูป
+const [hx, hz] = dirAz(baseAz + 35, 0.55);
+const HIKER = ground(sx + hx, sz + hz);
+const [cx_, cz_] = dirAz(baseAz - 60, 0.5);
+const CHEDI = ground(sx + cx_, sz + cz_);
+
+// ================================================================ renderer
+const glCanvas = document.createElement('canvas');
+glCanvas.width = W; glCanvas.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(52, W / H, 0.02, 400);
+{
+  const c = document.createElement('canvas'); c.width = 4; c.height = 512;
+  const g = c.getContext('2d'); const gr = g.createLinearGradient(0, 0, 0, 512);
+  gr.addColorStop(0, '#4f86d4'); gr.addColorStop(0.55, '#b8d3ef'); gr.addColorStop(1, '#f1e9dc');
+  g.fillStyle = gr; g.fillRect(0, 0, 4, 512);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; scene.background = t;
+}
+const SUN = new THREE.Vector3(-.55, .62, .35).normalize();
+scene.add(new THREE.HemisphereLight(0xdfefff, 0x5a6b45, 1.4));
+const dl = new THREE.DirectionalLight(0xfff3e0, 2.6); dl.position.copy(SUN).multiplyScalar(10); scene.add(dl);
+
+// ---------------------------------------------------------------- terrain
+const sat = await new THREE.TextureLoader().loadAsync('sat.jpg');
+sat.colorSpace = THREE.SRGBColorSpace; sat.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const geo = new THREE.PlaneGeometry(S, S, N - 1, N - 1); geo.rotateX(-Math.PI / 2);
+const pos = geo.attributes.position; const aH = new Float32Array(N * N);
+for (let i = 0; i < N * N; i++) { pos.setY(i, Y(dem[i])); aH[i] = dem[i]; }
+geo.setAttribute('aH', new THREE.BufferAttribute(aH, 1)); geo.computeVertexNormals();
+
+const GLSL_NOISE = /* glsl */`
+  float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+  float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+  float fbm(vec2 p){ float s=0.,a=.5; for(int i=0;i<5;i++){ s+=a*noise(p); p*=2.03; a*=.5; } return s; }`;
+const U = {
+  uSat: { value: sat }, uHmin: { value: hmin }, uHmax: { value: hmax },
+  uReveal: { value: 0 }, uTint: { value: 0 }, uPal: { value: 0 }, uFrost: { value: 0 },
+  uWhite: { value: 0 }, uCam: { value: new THREE.Vector3() }, uSun: { value: SUN },
+};
+scene.add(new THREE.Mesh(geo, new THREE.ShaderMaterial({
+  uniforms: U,
+  vertexShader: /* glsl */`
+    attribute float aH; varying float vH; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+    void main(){ vH=aH; vUv=uv; vN=normal; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz;
+      gl_Position=projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: /* glsl */`
+    uniform sampler2D uSat; uniform float uHmin,uHmax,uReveal,uTint,uPal,uFrost,uWhite; uniform vec3 uCam,uSun;
+    varying float vH; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+    ${GLSL_NOISE}
+    vec3 ramp6(float t, vec3 c0,vec3 c1,vec3 c2,vec3 c3,vec3 c4,vec3 c5){
+      if(t<.25) return mix(c0,c1,t/.25); if(t<.45) return mix(c1,c2,(t-.25)/.2);
+      if(t<.62) return mix(c2,c3,(t-.45)/.17); if(t<.8) return mix(c3,c4,(t-.62)/.18);
+      return mix(c4,c5,(t-.8)/.2); }
+    void main(){
+      vec3 n=normalize(vN); float dif=max(dot(n,uSun),0.);
+      vec3 s=texture2D(uSat,vUv).rgb; float g=dot(s,vec3(.299,.587,.114)); s=mix(vec3(g),s,1.25)*1.15;
+      vec3 col=s*(.42+.9*dif);
+      float t=clamp((vH-uHmin)/(uHmax-uHmin),0.,1.);
+      vec3 hyp=ramp6(t, vec3(.04,.33,.12),vec3(.33,.66,.16),vec3(.99,.86,.22),vec3(.99,.5,.1),vec3(.32,.76,.97),vec3(.07,.24,.78));
+      vec3 tmp=ramp6(t, vec3(.82,.12,.08),vec3(.98,.42,.08),vec3(1.,.78,.25),vec3(1.,.95,.75),vec3(.55,.84,1.),vec3(.16,.38,.98));
+      vec3 tc=mix(hyp,tmp,uPal)*(.55+.6*dif);
+      float f=fract(vH/200.); float w=fwidth(vH/200.)*1.3; float line=1.-smoothstep(0.,w,min(f,1.-f));
+      tc*=1.-.28*line;
+      float mask=(1.-smoothstep(uReveal-.025,uReveal,t))*step(.001,uReveal);
+      col=mix(col,tc,mask*uTint);
+      float edge=exp(-abs(t-uReveal)*70.)*step(.001,uReveal)*step(uReveal,.999);
+      col+=vec3(1.,.97,.85)*edge*.9;
+      float nz=noise(vW.xz*6.)*.6+noise(vW.xz*20.)*.4;
+      float fm=smoothstep(.87,.96,t+nz*.08)*uFrost;
+      col=mix(col,vec3(.88,.94,1.)*(.7+.35*dif),fm*.55);
+      col+=fm*step(.985,hash(floor(vW.xz*300.)))*.8;
+      float d=length(vW-uCam); float fog=1.-exp(-d*d*.00006);
+      col=mix(col,vec3(.8,.87,.95),clamp(fog,0.,.85));
+      col=mix(col,vec3(1.),uWhite);
+      gl_FragColor=vec4(col,1.);
+      #include <colorspace_fragment>
+    }`,
+})));
+
+// ---------------------------------------------------------------- ทะเลหมอก
+const SEA = { uSea: { value: 0 }, uTime: { value: 0 }, uC: { value: new THREE.Vector2(sx, sz) }, uWhite: U.uWhite };
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(70, 70, 1, 1).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+  uniforms: SEA, transparent: true, depthWrite: false,
+  vertexShader: `varying vec3 vW; void main(){ vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: `uniform float uSea,uTime,uWhite; uniform vec2 uC; varying vec3 vW; ${GLSL_NOISE}
+    void main(){
+      vec2 p=vW.xz*.35+vec2(uTime*.03,uTime*.012);
+      float n=fbm(p)*.7+fbm(p*3.1-uTime*.02)*.3;
+      float a=smoothstep(.32,.62,n);
+      float r=length(vW.xz-uC); a*=1.-smoothstep(18.,30.,r);
+      vec3 c=mix(vec3(.78,.84,.92),vec3(1.,.99,.97),smoothstep(.4,.8,n));
+      c=mix(c,vec3(1.),uWhite);
+      gl_FragColor=vec4(c,a*uSea*.97);
+      #include <colorspace_fragment>
+    }`,
+}));
+sea.position.y = Y(SEA_LEVEL); scene.add(sea);
+
+// ---------------------------------------------------------------- เมฆลอย
+const cloudTex = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+  for (let k = 0; k < 14; k++) {
+    const x = 128 + Math.sin(k * 7.1) * 60, y = 128 + Math.cos(k * 3.7) * 35, r = 40 + (k % 5) * 12;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const cloudMat = new THREE.SpriteMaterial({ map: cloudTex, transparent: true, depthWrite: false, opacity: 0 });
+const clouds = new THREE.Group(); scene.add(clouds);
+let seed = 3; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+for (let k = 0; k < 220; k++) {
+  const sp = new THREE.Sprite(cloudMat); const r = rnd() * 16, a = rnd() * Math.PI * 2;
+  sp.position.set(sx + Math.cos(a) * r, 5.6 + rnd() * 1.6, sz + Math.sin(a) * r);
+  const sc = 4 + rnd() * 7; sp.scale.set(sc, sc * 0.6, 1); clouds.add(sp);
+}
+
+// ================================================================ ตัวละคร 3D (สไตล์ของเล่น)
+const M = (c, r = .55) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: 0 });
+const capsule = (r, l, m) => new THREE.Mesh(new THREE.CapsuleGeometry(r, l, 8, 16), m);
+const sphere = (r, m, ws = 24) => new THREE.Mesh(new THREE.SphereGeometry(r, ws, ws), m);
+function rbox(w, h, d, m) {   // กล่องมุมมน
+  const g = new THREE.BoxGeometry(w, h, d, 6, 6, 6); const p = g.attributes.position, v = new THREE.Vector3();
+  const r = Math.min(w, h, d) * 0.35;
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const ix = Math.max(Math.abs(v.x) - (w / 2 - r), 0) * Math.sign(v.x), iy = Math.max(Math.abs(v.y) - (h / 2 - r), 0) * Math.sign(v.y), iz = Math.max(Math.abs(v.z) - (d / 2 - r), 0) * Math.sign(v.z);
+    const core = new THREE.Vector3(v.x - ix, v.y - iy, v.z - iz), off = new THREE.Vector3(ix, iy, iz);
+    if (off.length() > 0) off.setLength(r); p.setXYZ(i, core.x + off.x, core.y + off.y, core.z + off.z);
+  }
+  g.computeVertexNormals(); return new THREE.Mesh(g, m);
+}
+function makeHiker({ jacket = 0xe63b2e, pants = 0x2b3a67, pack = 0x2f6fd6, hat = 0xffc928, roll = 0xff8a1f, officer = false } = {}) {
+  const skin = M(0xffd2b0, .6), dark = M(0x2a1d16, .4), boot = M(0x6b3f22, .7);
+  const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
+  const legs = [], arms = [];
+  for (const s of [-1, 1]) {
+    const hip = new THREE.Group(); hip.position.set(s * .11, .78, 0); body.add(hip);
+    const leg = capsule(.095, .45, M(pants)); leg.position.y = -.32; hip.add(leg);
+    const b = rbox(.17, .12, .28, boot); b.position.set(0, -.7, .05); hip.add(b);
+    legs.push(hip);
+  }
+  const torso = capsule(.23, .32, M(jacket, .45)); torso.position.y = 1.12; body.add(torso);
+  const zip = rbox(.03, .4, .02, M(0xffffff)); zip.position.set(0, 1.12, .225); body.add(zip);
+  const scarf = new THREE.Mesh(new THREE.TorusGeometry(.17, .06, 12, 24), M(0x37b36b)); scarf.rotation.x = Math.PI / 2; scarf.position.y = 1.43; body.add(scarf);
+  if (!officer) {
+    const bp = rbox(.42, .55, .26, M(pack, .5)); bp.position.set(0, 1.15, -.3); body.add(bp);
+    const pocket = rbox(.3, .2, .08, M(new THREE.Color(pack).multiplyScalar(.75))); pocket.position.set(0, 1.0, -.45); body.add(pocket);
+    const bed = new THREE.Mesh(new THREE.CylinderGeometry(.12, .12, .5, 20), M(roll, .5)); bed.rotation.z = Math.PI / 2; bed.position.set(0, 1.5, -.3); body.add(bed);
+  } else {   // เจ้าหน้าที่: เข็มขัด + ป้ายอก + เสื้อกั๊กสะท้อนแสง
+    const belt = new THREE.Mesh(new THREE.CylinderGeometry(.235, .235, .07, 24), M(0x3a2a1a)); belt.position.y = .92; body.add(belt);
+    const vest = new THREE.Mesh(new THREE.CylinderGeometry(.245, .245, .08, 24), M(0xd9ff3a, .3)); vest.position.y = 1.2; body.add(vest);
+    const badge = rbox(.09, .11, .03, new THREE.MeshStandardMaterial({ color: 0xe8b43a, metalness: .6, roughness: .3 })); badge.position.set(-.1, 1.3, .22); body.add(badge);
+  }
+  for (const s of [-1, 1]) {
+    const sh = new THREE.Group(); sh.position.set(s * .3, 1.33, 0); body.add(sh);
+    const arm = capsule(.07, .36, M(jacket, .45)); arm.position.y = -.24; sh.add(arm);
+    const hand = sphere(.075, skin); hand.position.y = -.5; sh.add(hand);
+    arms.push(sh);
+  }
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, 1.25, 8), M(0xdddddd, .3)); pole.position.set(0, -.62, .05); arms[1].add(pole);
+  const head = new THREE.Group(); head.position.y = 1.7; body.add(head);
+  head.add(sphere(.22, skin, 32));
+  for (const s of [-1, 1]) {
+    const e = sphere(.032, dark, 12); e.position.set(s * .075, .02, .2); head.add(e);
+    const ck = sphere(.04, M(0xff8f8f, .8), 12); ck.position.set(s * .13, -.06, .16); ck.scale.z = .4; head.add(ck);
+  }
+  const mouth = new THREE.Mesh(new THREE.TorusGeometry(.035, .012, 8, 16, Math.PI), dark); mouth.position.set(0, -.08, .205); mouth.rotation.z = Math.PI; head.add(mouth);
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(.36, .36, .03, 32), M(hat, .45)); brim.position.y = .1; head.add(brim);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(.22, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), M(hat, .45)); dome.position.y = .1; head.add(dome);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(.225, .225, .05, 32), M(0x8a5a2b)); band.position.y = .14; head.add(band);
+  // เงาใต้เท้า
+  const sh = new THREE.Mesh(new THREE.CircleGeometry(.55, 32), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .3, depthWrite: false }));
+  sh.rotation.x = -Math.PI / 2; sh.position.y = .02; root.add(sh);
+  root.scale.setScalar(CH);
+  return { root, body, legs, arms, head };
+}
+function poseHiker(h, mode, t) {
+  const [la, ra] = h.arms;
+  h.body.position.set(0, 0, 0); h.body.rotation.set(0, 0, 0); h.head.rotation.set(0, 0, 0);
+  h.legs.forEach(l => l.rotation.set(0, 0, 0));
+  la.rotation.set(0, 0, -.12); ra.rotation.set(0, 0, .12);
+  if (mode === 'shiver') {
+    h.body.position.x = Math.sin(t * 55) * .012; h.body.position.y = -.03;
+    la.rotation.set(-1.25, 0, .55); ra.rotation.set(-1.25, 0, -.55);
+    h.head.rotation.z = Math.sin(t * 40) * .04; h.head.rotation.x = .12;
+  } else if (mode === 'wave') {
+    ra.rotation.set(0, 0, 2.6 + Math.sin(t * 9) * .35); h.head.rotation.z = Math.sin(t * 3) * .08;
+    h.body.position.y = Math.abs(Math.sin(t * 4.5)) * .04;
+  } else if (mode === 'direct') {   // เจ้าหน้าที่โบกให้รถไปทางนี้
+    ra.rotation.set(0, 0, 1.45 + Math.sin(t * 6) * .35); la.rotation.set(-.3, 0, -.2); h.head.rotation.y = Math.sin(t * 2) * .25;
+  } else if (mode === 'look') {
+    h.head.rotation.y = Math.sin(t * 1.3) * .5; la.rotation.x = Math.sin(t * 2) * .08;
+  }
+}
+const hiker = makeHiker(); hiker.root.position.copy(HIKER); scene.add(hiker.root);
+const friend = makeHiker({ jacket: 0x8b4fd6, pack: 0xff8a1f, hat: 0xffffff, roll: 0x2fb36b });
+{ const [fx, fz] = dirAz(baseAz + 80, 0.5); friend.root.position.copy(ground(sx + fx, sz + fz)); scene.add(friend.root); }
+const officer = makeHiker({ jacket: 0xb9a06a, pants: 0x3c5a3a, hat: 0x4f6b3a, officer: true });
+const [ox_, oz_] = dirAz(baseAz + 150, 0.6); const OFFICER = ground(sx + ox_, sz + oz_);
+officer.root.position.copy(OFFICER); scene.add(officer.root);
+
+// ลมหายใจเป็นไอ
+const breath = [0, 1, 2].map(() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, transparent: true, depthWrite: false })); scene.add(s); return s; });
+
+// ---------------------------------------------------------------- สถูป
+function makeChedi() {
+  const g = new THREE.Group(), white = M(0xf4f1ea, .6), gold = new THREE.MeshStandardMaterial({ color: 0xe8b43a, roughness: .3, metalness: .6 });
+  const tiers = [[1.6, .25], [1.3, .22], [1.05, .2]]; let y = 0;
+  for (const [w, h] of tiers) { const b = rbox(w, h, w, white); b.position.y = y + h / 2; g.add(b); y += h; }
+  const bell = sphere(.55, white, 32); bell.scale.y = .9; bell.position.y = y + .38; g.add(bell); y += .8;
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(.22, .3, .25, 24), white); neck.position.y = y + .1; g.add(neck); y += .22;
+  const spire = new THREE.Mesh(new THREE.ConeGeometry(.2, 1.1, 24), gold); spire.position.y = y + .55; g.add(spire);
+  const tip = sphere(.05, gold); tip.position.y = y + 1.12; g.add(tip);
+  const sh = new THREE.Mesh(new THREE.CircleGeometry(1.2, 32), new THREE.MeshBasicMaterial({ color: 0, transparent: true, opacity: .25, depthWrite: false }));
+  sh.rotation.x = -Math.PI / 2; sh.position.y = .02; g.add(sh);
+  g.scale.setScalar(CH * 1.1); return g;
+}
+const chedi = makeChedi(); chedi.position.copy(CHEDI); scene.add(chedi);
+
+// ---------------------------------------------------------------- ฝูงนักท่องเที่ยว
+const NCROWD = 220;
+const crowdBody = new THREE.InstancedMesh(new THREE.CapsuleGeometry(.5, .8, 4, 10), M(0xffffff, .5), NCROWD);
+const crowdHead = new THREE.InstancedMesh(new THREE.SphereGeometry(.45, 12, 12), M(0xffd2b0, .6), NCROWD);
+const crowdHat = new THREE.InstancedMesh(new THREE.ConeGeometry(.62, .35, 14), M(0xffffff, .5), NCROWD);
+const crowd = [];
+{ const cols = [0xe63b2e, 0xffc928, 0x2f6fd6, 0xff8a1f, 0x8b4fd6, 0x37b36b, 0xffffff];
+  for (let i = 0; i < NCROWD; i++) {
+    const a = rnd() * Math.PI * 2, r = 0.3 + rnd() * (i < 90 ? 1.0 : 1.5);
+    const p = ground(sx + Math.cos(a) * r, sz + Math.sin(a) * r);
+    if (p.distanceTo(HIKER) < .4 || p.distanceTo(CHEDI) < .35 || p.distanceTo(OFFICER) < .5) { i--; continue; }
+    crowd.push({ p, delay: rnd() * 1.4, ph: rnd() * 6, wave: i < 90 ? 0 : 1 });
+    crowdBody.setColorAt(i, new THREE.Color(cols[i % cols.length]));
+    crowdHat.setColorAt(i, new THREE.Color(rnd() > .5 ? 0xffc928 : 0xffffff));
+  } }
+[crowdBody, crowdHead, crowdHat].forEach(m => { m.frustumCulled = false; scene.add(m); });
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3();
+function updateCrowd(t, wins) {
+  const sz0 = 0.07;
+  crowd.forEach((c, i) => {
+    let k = 0;
+    for (const [a, b] of wins[c.wave]) if (t > a && t < b + .35) k = Math.max(k, easeOutBack(clamp((t - a - c.delay * (a > 20 && a < 26 ? 1 : .5)) / 0.4)) * clamp((b + .35 - t) / .35));
+    const bob = Math.abs(Math.sin(t * 5 + c.ph)) * .25;
+    const s = Math.max(k, 0.0001) * sz0;
+    _s.set(s, s, s);
+    _p.copy(c.p).y += s * (1.3 + bob); _m.compose(_p, _q, _s); crowdBody.setMatrixAt(i, _m);
+    _p.copy(c.p).y += s * (2.4 + bob); _m.compose(_p, _q, _s); crowdHead.setMatrixAt(i, _m);
+    _p.copy(c.p).y += s * (2.9 + bob); _m.compose(_p, _q, _s); crowdHat.setMatrixAt(i, _m);
+  });
+  [crowdBody, crowdHead, crowdHat].forEach(m => m.instanceMatrix.needsUpdate = true);
+}
+
+// ---------------------------------------------------------------- สันเขา (เส้นเรืองแสง)
+const ridgePts = [];
+{ const sr = Math.floor(imax / N), scol = imax % N; let cols = [];
+  for (let r = Math.max(0, sr - 160); r <= Math.min(N - 1, sr + 120); r += 2) {
+    let bc = scol, bh = -1;
+    for (let c = Math.max(0, scol - 45); c <= Math.min(N - 1, scol + 45); c++) if (dem[r * N + c] > bh) { bh = dem[r * N + c]; bc = c; }
+    cols.push([r, bc]);
+  }
+  const sm = cols.map((_, i) => { let a = 0, n = 0; for (let j = -6; j <= 6; j++) { const q = cols[i + j]; if (q) { a += q[1]; n++; } } return [cols[i][0], a / n]; });
+  for (const [r, c] of sm) { const x = (c / (N - 1) - .5) * S, z = (r / (N - 1) - .5) * S; const g = ground(x, z); g.y += 0.06; ridgePts.push(g); }
+}
+const ridgeCurve = new THREE.CatmullRomCurve3(ridgePts);
+const ridgeCore = new THREE.Mesh(new THREE.TubeGeometry(ridgeCurve, 600, 0.05, 8), new THREE.MeshBasicMaterial({ color: 0xfff1a8, transparent: true }));
+const ridgeGlow = new THREE.Mesh(new THREE.TubeGeometry(ridgeCurve, 600, 0.16, 8), new THREE.MeshBasicMaterial({ color: 0xffc928, transparent: true, opacity: .35, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(ridgeCore, ridgeGlow);
+const RIDGE_LABEL = ridgeCurve.getPoint(0.22);
+
+// ---------------------------------------------------------------- ถนน + ขบวนรถ
+const roadPts = [];
+for (let k = 0; k <= 10; k++) {
+  const f = k / 10, d = 6 * (1 - f) + 0.45, a = baseAz + 150 + Math.sin(k * 1.4) * 22 * (1 - f);
+  const [x, z] = dirAz(a, d); const g = ground(sx + x, sz + z); g.y += 0.03; roadPts.push(g);
+}
+const roadCurve = new THREE.CatmullRomCurve3(roadPts);
+{ const pts = roadCurve.getSpacedPoints(400).map(p => { const g = ground(p.x, p.z); g.y += 0.025; return g; });
+  roadCurve.points = pts; roadCurve.updateArcLengths(); }
+const road = new THREE.Mesh(new THREE.TubeGeometry(roadCurve, 800, 0.035, 6), new THREE.MeshBasicMaterial({ color: 0x3a3a3a, transparent: true }));
+const roadLine = new THREE.Mesh(new THREE.TubeGeometry(roadCurve, 800, 0.008, 4), new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true }));
+roadLine.position.y = 0.02; scene.add(road, roadLine);
+const NCAR = 70;
+const carBody = new THREE.InstancedMesh(new THREE.BoxGeometry(1, .45, 2.1), M(0xffffff, .35), NCAR);
+const carTop = new THREE.InstancedMesh(new THREE.BoxGeometry(.85, .38, 1.1), M(0x9fd8ff, .15), NCAR);
+{ const cols = [0xe63b2e, 0xffffff, 0x2f6fd6, 0x222222, 0xffc928, 0xc0c0c0, 0x37b36b];
+  for (let i = 0; i < NCAR; i++) carBody.setColorAt(i, new THREE.Color(cols[i % cols.length])); }
+[carBody, carTop].forEach(m => { m.frustumCulled = false; scene.add(m); });
+function updateCars(t, vis) {
+  const sc0 = 0.045 * vis, q = new THREE.Quaternion(), up3 = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < NCAR; i++) {
+    const u = ((i / NCAR) * 0.92 + t * 0.012) % 0.92;
+    const p = roadCurve.getPointAt(u), tg = roadCurve.getTangentAt(u);
+    q.setFromUnitVectors(new THREE.Vector3(0, 0, 1), tg.clone().setY(0).normalize());
+    _s.set(sc0, sc0, sc0); _p.copy(p); _p.y += sc0 * .35; _m.compose(_p, q, _s); carBody.setMatrixAt(i, _m);
+    _p.y += sc0 * .4; _m.compose(_p, q, _s); carTop.setMatrixAt(i, _m);
+  }
+  carBody.instanceMatrix.needsUpdate = carTop.instanceMatrix.needsUpdate = true;
+  road.material.opacity = roadLine.material.opacity = vis; road.visible = roadLine.visible = vis > .01;
+}
+const ROADMID = roadCurve.getPointAt(0.55);
+
+// ================================================================ timeline helpers
+const lines = tl.lines; const T = tl.total;
+const sc = Object.fromEntries(lines.map(l => [l.scene, l]));
+const st = k => sc[k].start, en = k => sc[k].end;
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const ramp = (t, a, d) => ease((t - a) / d);
+function easeOutBack(x) { const c1 = 1.7, c3 = c1 + 1; return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2; }
+
+// camera keys: [time, target(Vector3), dist, azDeg, elDeg]
+const up = (v, dy) => v.clone().add(new THREE.Vector3(0, dy, 0));
+const B = baseAz;
+const K = [
+  [0,                    up(HIKER, .2), 1.2, B + 30, 10],
+  [st('crowd') - .2,     up(HIKER, .2), 1.0, B + 45, 14],
+  [st('crowd') + 1.8,    up(SUMMIT, -.1), 4.2, B + 70, 34],
+  [st('today') + 2.5,    up(SUMMIT, -1.5), 24, B + 95, 82],
+  [st('day8') + 1.8,     up(SUMMIT, -.1), 4.6, B + 130, 32],
+  [st('why') + 1.3,      up(SUMMIT, -1.3), 11, B + 150, 12],
+  [st('height') + 2.2,   up(SUMMIT, -1.3), 12.5, B + 170, 18],
+  [st('low') + 1.6,      LOW, 13, B + 200, 34],
+  [st('lapse') + 2.2,    up(SUMMIT, -2), 21, B + 170, 40],
+  [st('result') + 1.8,   up(SUMMIT, -2), 23, B + 130, 46],
+  [st('frost') + 1.8,    up(HIKER, .25), 1.6, B + 45, 11],
+  [st('frost2') + 1.6,   up(HIKER, .25), 2.5, B + 20, 18],
+  [st('newyear') + 2.6,  up(SUMMIT, -.1), 4.8, B + 95, 36],
+  [st('staff') + 1.8,    up(OFFICER, .25), 1.35, B + 150, 9],
+  [st('rules') + 2.2,    up(OFFICER, .25), 1.9, B + 180, 13],
+  [st('tips') + 1.4,     up(HIKER, .25), 1.5, B + 70, 10],
+  [st('cta') + .8,       up(HIKER, .25), 1.7, B + 50, 13],
+  [st('cta2') + 1.2,     up(SUMMIT, .1), 4.5, B + 30, 28],
+  [T,                    up(SUMMIT, .1), 6.5, B + 10, 34],
+];
+function camAt(t) {
+  let i = 0; while (i < K.length - 2 && t > K[i + 1][0]) i++;
+  const k0 = K[Math.max(0, i - 1)], k1 = K[i], k2 = K[i + 1], k3 = K[Math.min(K.length - 1, i + 2)];
+  const u = clamp((t - k1[0]) / (k2[0] - k1[0]));
+  const cr = (p0, p1, p2, p3) => 0.5 * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u);
+  const tgt = new THREE.Vector3(cr(k0[1].x, k1[1].x, k2[1].x, k3[1].x), cr(k0[1].y, k1[1].y, k2[1].y, k3[1].y), cr(k0[1].z, k1[1].z, k2[1].z, k3[1].z));
+  // ระยะใช้ log-space เพื่อให้ซูมดูเป็นธรรมชาติ
+  const dist = Math.exp(cr(Math.log(k0[2]), Math.log(k1[2]), Math.log(k2[2]), Math.log(k3[2])));
+  return [tgt, dist, cr(k0[3], k1[3], k2[3], k3[3]), cr(k0[4], k1[4], k2[4], k3[4])];
+}
+
+// ================================================================ 2D overlay
+const out = document.getElementById('out'); const ctx = out.getContext('2d');
+await document.fonts.load('700 100px Kanit'); await document.fonts.load('600 60px Kanit');
+const proj = v => { const p = v.clone().project(camera); return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H, p.z < 1]; };
+
+function textFx(txt, x, y, size, weight, alpha, scale = 1, color = '#fff') {
+  if (alpha <= 0.01) return;
+  ctx.save(); ctx.globalAlpha = clamp(alpha); ctx.translate(x, y); ctx.scale(scale, scale);
+  ctx.font = `${weight} ${size}px Kanit`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = size * 0.25; ctx.shadowOffsetY = size * 0.05;
+  ctx.lineWidth = size * 0.1; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.strokeText(txt, 0, 0);
+  ctx.fillStyle = color; ctx.fillText(txt, 0, 0); ctx.restore();
+}
+function subtitle(t) {
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]; const nextStart = i + 1 < lines.length ? lines[i + 1].start : T;
+    if (t < l.start || t > Math.min(l.end + 0.35, nextStart)) continue;
+    const parts = l.text.split('|'); const tot = parts.reduce((a, p) => a + p.length, 0);
+    let acc = l.start;
+    for (let j = 0; j < parts.length; j++) {
+      const d = (l.end - l.start) * parts[j].length / tot;
+      if (t >= acc && (t < acc + d || j === parts.length - 1)) { textFx(parts[j], W / 2, H * 0.665, 60, 600, clamp((t - acc) / 0.08)); return; }
+      acc += d;
+    }
+  }
+}
+function bigText(t) {
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]; if (!l.big) continue;
+    const nextStart = i + 1 < lines.length ? lines[i + 1].start : T + 5;
+    const a0 = Math.max(0, l.start - (i === 0 ? 0.3 : 0.05)), a1 = Math.min(l.end + 0.5, nextStart + 0.1);
+    if (t < a0 || t > a1) continue;
+    const p = clamp((t - a0) / 0.35), alpha = Math.min(p * 2, 1) * clamp((a1 - t) / 0.25), s = 0.55 + 0.45 * easeOutBack(p);
+    let txt = l.big;
+    const m = txt.match(/^([~+]?)([\d,]{4,})(.*)$/);           // ตัวเลขนับขึ้น
+    if (m) { const v = +m[2].replace(/,/g, ''); txt = m[1] + Math.round(v * ease((t - a0) / 0.9)).toLocaleString('en-US') + m[3]; }
+    const size = txt.length <= 5 ? 230 : txt.length <= 10 ? 140 : 100;
+    const col = /°C/.test(txt) ? '#bfe6ff' : '#ffffff';
+    textFx(txt, W / 2, H * 0.19, size, 700, alpha, s, col);
+  }
+}
+function marker(v, label, t, t0, t1, opts = {}) {
+  if (t < t0 || t > t1) return;
+  const [x, y, ok] = proj(v); if (!ok) return;
+  const a = clamp((t - t0) / 0.3) * clamp((t1 - t) / 0.3);
+  ctx.save(); ctx.globalAlpha = a;
+  const pr = ((t - t0) % 1.4) / 1.4;
+  ctx.strokeStyle = 'rgba(255,255,255,' + (1 - pr) + ')'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(x, y, 18 + pr * 60, 0, 7); ctx.stroke();
+  ctx.fillStyle = opts.color || '#ffd23a'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.arc(x, y, 14, 0, 7); ctx.fill(); ctx.stroke();
+  const ly = y - (opts.lift ?? 170);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x, y - 16); ctx.lineTo(x, ly + 34); ctx.stroke();
+  ctx.restore();
+  textFx(label, x, ly, opts.size || 54, 700, a);
+}
+function pill(txt, x, y, a, bg = 'rgba(20,30,50,.72)') {   // ป้ายแคปซูล
+  if (a <= 0.01) return;
+  ctx.save(); ctx.globalAlpha = a; ctx.font = '600 40px Kanit'; const w = ctx.measureText(txt).width + 56;
+  ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect(x - w / 2, y - 34, w, 68, 34); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, x, y + 2); ctx.restore();
+}
+function heightLine(t, t0, t1) {
+  if (t < t0 || t > t1) return;
+  const [x1, y1, ok1] = proj(SUMMIT); const [x0, y0] = proj(new THREE.Vector3(SUMMIT.x, Y(hmin), SUMMIT.z));
+  if (!ok1) return;
+  const g = ease((t - t0) / 1.2), a = clamp((t1 - t) / 0.4), yt = y0 + (y1 - y0) * g, xt = x0 + (x1 - x0) * g;
+  ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.setLineDash([16, 12]);
+  ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 8;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(xt, yt); ctx.stroke();
+  ctx.setLineDash([]); ctx.fillStyle = '#ffd23a'; ctx.beginPath(); ctx.arc(xt, yt, 12, 0, 7); ctx.fill(); ctx.restore();
+  // ตัวนับความสูง
+  textFx(fmtM(HLOW + (HTOP - HLOW) * g), xt + 150, yt, 46, 700, a * clamp((t - t0) / .3));
+}
+function legend(t, tint, pal) {
+  if (tint < 0.02) return;
+  const x = W - 120, y0 = H * 0.30, h = 520, w = 34;
+  const hyp = ['#0a5420', '#54a829', '#fcdb38', '#fc801a', '#52c2f7', '#123dc7'];
+  const tmp = ['#d11f14', '#fa6b14', '#ffc740', '#fff2bf', '#8cd6ff', '#2961fa'];
+  const stops = [0, .25, .45, .62, .8, 1];
+  ctx.save();
+  for (const [pi, cols] of [[0, hyp], [1, tmp]]) {
+    const a = pi ? pal : 1 - pal; if (a <= 0) continue;
+    ctx.globalAlpha = tint * a;
+    const gr = ctx.createLinearGradient(0, y0 + h, 0, y0); stops.forEach((s, i) => gr.addColorStop(s, cols[i]));
+    ctx.fillStyle = gr; ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 12;
+    ctx.beginPath(); ctx.roundRect(x, y0, w, h, 17); ctx.fill();
+  }
+  ctx.restore();
+  textFx(fmtM(HTOP), x + w / 2, y0 - 40, 36, 700, tint * (1 - pal));
+  textFx(fmtM(HLOW), x + w / 2, y0 + h + 40, 36, 700, tint * (1 - pal));
+  textFx('หนาว', x + w / 2, y0 - 40, 38, 700, tint * pal, 1, '#cfe9ff');
+  textFx('อุ่น', x + w / 2, y0 + h + 40, 38, 700, tint * pal, 1, '#ffd2b0');
+}
+// อินโฟกราฟิก ความสูง vs อุณหภูมิ
+function lapseGraphic(t) {
+  const t0 = st('lapse') + 0.1, t1 = en('lapse') + 0.6;
+  if (t < t0 || t > t1) return;
+  const a = clamp((t - t0) / .4) * clamp((t1 - t) / .4);
+  const g = ease((t - t0 - .3) / (en('lapse') - t0 - .3));
+  const alt = HLOW + (HTOP - HLOW) * g, drop = (alt - HLOW) * 0.006;
+  const px = 70, py = 520, pw = 330, ph = 640;
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(15,25,45,.7)'; ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 36); ctx.fill();
+  // แกนความสูง
+  const ax = px + 80, ay0 = py + ph - 90, ay1 = py + 110;
+  ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(ax, ay0); ctx.lineTo(ax, ay1); ctx.stroke();
+  ctx.font = '600 26px Kanit'; ctx.fillStyle = 'rgba(255,255,255,.8)'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const m of [HLOW, ...[500, 1000, 1500, 2000].filter(v => v > HLOW + 150 && v < HTOP - 150), HTOP]) {
+    const yy = ay0 + (ay1 - ay0) * (m - HLOW) / (HTOP - HLOW);
+    ctx.fillRect(ax - 12, yy - 2, 24, 4); ctx.fillText(m.toLocaleString('en-US'), ax - 20, yy);
+  }
+  const my = ay0 + (ay1 - ay0) * g;
+  ctx.fillStyle = '#ffd23a'; ctx.beginPath(); ctx.arc(ax, my, 16, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.stroke();
+  // เทอร์โมมิเตอร์
+  const tx = px + 230, ty0 = py + ph - 120, ty1 = py + 120, tw = 34;
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.roundRect(tx - tw / 2 - 6, ty1 - 6, tw + 12, ty0 - ty1 + 12, 23); ctx.fill();
+  ctx.beginPath(); ctx.arc(tx, ty0 + 42, 42, 0, 7); ctx.fill();
+  const merc = 1 - drop / 15, mcol = `rgb(${Math.round(230 - 180 * (1 - merc))},${Math.round(60 + 90 * (1 - merc))},${Math.round(40 + 200 * (1 - merc))})`;
+  ctx.fillStyle = mcol; ctx.beginPath(); ctx.roundRect(tx - tw / 2 + 4, ty0 - (ty0 - ty1) * merc, tw - 8, (ty0 - ty1) * merc + 20, 13); ctx.fill();
+  ctx.beginPath(); ctx.arc(tx, ty0 + 42, 32, 0, 7); ctx.fill();
+  ctx.restore();
+  textFx('ความสูง', ax, py + 50, 32, 700, a);
+  textFx('อุณหภูมิ', tx, py + 50, 32, 700, a);
+  textFx(Math.round(alt).toLocaleString('en-US') + ' ม.', ax + 15, py + ph + 50, 40, 700, a, 1, '#ffe27a');
+  textFx('−' + drop.toFixed(1) + '°C', tx, py + ph + 50, 44, 700, a, 1, '#9fd8ff');
+}
+// เกล็ดน้ำแข็งระยิบระยับ
+function sparkles(t, amt) {
+  if (amt < .02) return;
+  ctx.save();
+  for (let i = 0; i < 70; i++) {
+    const r1 = Math.sin(i * 12.9898) * 43758.5453 % 1, r2 = Math.sin(i * 78.233) * 12345.678 % 1;
+    const x = Math.abs(r1) * W, y = ((Math.abs(r2) * H) + t * (40 + (i % 5) * 15)) % H;
+    const tw = .5 + .5 * Math.sin(t * 6 + i), s = 4 + (i % 4) * 3;
+    ctx.globalAlpha = amt * tw; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(x - s, y); ctx.lineTo(x + s, y); ctx.moveTo(x, y - s); ctx.lineTo(x, y + s); ctx.stroke();
+  }
+  ctx.restore();
+}
+function card(x, y, w, h, a, s = 1) { ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(s, s);
+  ctx.fillStyle = 'rgba(12,22,42,.78)'; ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 20;
+  ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, 30); ctx.fill(); ctx.restore(); }
+function tempCards(t) {
+  const t0 = st('today') + .1, t1 = en('today') + .5; if (t < t0 || t > t1) return;
+  const items = [['ยอดดอย', '8°C'], ['กิ่วแม่ปาน', '8°C'], ['ที่ทำการฯ', '8°C']];
+  items.forEach(([lab, v], i) => {
+    const p = clamp((t - t0 - i * .25) / .35), a = Math.min(p * 2, 1) * clamp((t1 - t) / .3), s = .6 + .4 * easeOutBack(p);
+    const x = W / 2 + (i - 1) * 330, y = H * .335;
+    card(x, y, 300, 220, a, s);
+    textFx(lab, x, y - 55, 40, 600, a, s);
+    textFx(v, x, y + 30, 100, 700, a, s, '#9fd8ff');
+  });
+}
+function barChart(t) {
+  const t0 = st('newyear') + .1, t1 = en('newyear') + .5; if (t < t0 || t > t1) return;
+  const a = clamp((t - t0) / .3) * clamp((t1 - t) / .3);
+  const rows = [['6 ธ.ค. 69', 5000, '5,000+', '#ffd23a'], ['8 ธ.ค. 69', 4500, '4,500', '#ffd23a'], ['31 ธ.ค. 68', 11999, '11,999', '#ff5a4a']];
+  const x0 = 90, y0 = H * .27, bw = W - 2 * x0;
+  card(W / 2, y0 + 165, bw, 390, a);
+  textFx('นักท่องเที่ยวต่อวัน', W / 2, y0 + 15, 40, 700, a);
+  rows.forEach(([lab, v, vt, col], i) => {
+    const y = y0 + 100 + i * 100, g = ease((t - t0 - .2 - i * .35) / .7), L = (bw - 330) * v / 12000 * g;
+    ctx.save(); ctx.globalAlpha = a; ctx.font = '600 36px Kanit'; ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(lab, x0 + 30, y); ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(x0 + 230, y - 26, Math.max(L, 1), 52, 26); ctx.fill();
+    ctx.font = '700 38px Kanit'; ctx.fillStyle = '#fff'; ctx.fillText(vt, x0 + 245 + L, y); ctx.restore();
+  });
+}
+const PILLS = {
+  frost2: [['ครั้งที่ 24 ของฤดูหนาว', 'rgba(40,110,200,.9)']],
+  staff:  [['👮 จุดตรวจ', 'rgba(70,95,60,.92)'], ['🅿️ ลานจอดรถ', 'rgba(70,95,60,.92)'], ['🛣️ เส้นทางสำคัญ', 'rgba(70,95,60,.92)']],
+  rules:  [['⚙️ ใช้เกียร์ต่ำ', 'rgba(230,120,20,.92)'], ['♻️ ขยะเอากลับลงมา', 'rgba(40,150,80,.92)'], ['🤫 ไม่ส่งเสียงดัง', 'rgba(120,70,200,.92)']],
+  tips:   [['🧥 เสื้อกันหนาว', 'rgba(40,110,200,.92)'], ['🚗 เช็กสภาพรถ', 'rgba(230,120,20,.92)']],
+};
+function scenePills(t) {
+  for (const [k, items] of Object.entries(PILLS)) {
+    const t0 = st(k) + .1, t1 = en(k) + .12; if (t < t0 || t > t1) continue;
+    const step = (en(k) - st(k)) / (items.length + .3), y0 = sc[k].big ? .30 : .2;
+    items.forEach(([txt, bg], i) => {
+      const p = clamp((t - t0 - i * step) / .35), a = Math.min(p * 2, 1) * clamp((t1 - t) / .25);
+      if (a <= 0) return;
+      ctx.save(); ctx.globalAlpha = a; const s = .6 + .4 * easeOutBack(p); ctx.translate(W / 2, H * (y0 + i * .085)); ctx.scale(s, s);
+      ctx.font = '700 56px Kanit, "Segoe UI Emoji"'; const w = ctx.measureText(txt).width + 90;
+      ctx.fillStyle = bg; ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 16;
+      ctx.beginPath(); ctx.roundRect(-w / 2, -52, w, 104, 52); ctx.fill(); ctx.shadowBlur = 0;
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, 0, 4); ctx.restore();
+    });
+  }
+}
+function dayCards(t) {
+  if (!sc.second) return; const t0 = st('second') + .1, t1 = en('second') + .3; if (t < t0 || t > t1) return;
+  [['8 ธ.ค.', '8°C'], ['9 ธ.ค.', '8°C']].forEach(([lab, v], i) => {
+    const p = clamp((t - t0 - i * .35) / .35), a = Math.min(p * 2, 1) * clamp((t1 - t) / .3), s = .6 + .4 * easeOutBack(p);
+    const x = W / 2 + (i - .5) * 340, y = H * .335; card(x, y, 300, 220, a, s);
+    textFx(lab, x, y - 55, 42, 600, a, s); textFx(v, x, y + 30, 100, 700, a, s, '#9fd8ff');
+  });
+}
+function endCard(t) {
+  if (!sc.cta2) return; const t0 = st('cta2') - .1; if (t < t0) return;
+  const k = ease((t - t0) / .5);
+  ctx.save(); ctx.globalAlpha = .6 * k; const gr = ctx.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, 'rgba(5,15,35,.9)'); gr.addColorStop(.6, 'rgba(5,15,35,.55)'); gr.addColorStop(1, 'rgba(5,15,35,.9)');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H); ctx.restore();
+  const l = sc.cta2, parts = l.text.split('|'), tot = parts.reduce((a, p) => a + p.length, 0);
+  const at = []; let acc = l.start; for (const p of parts) { at.push(acc); acc += (l.end - l.start) * p.length / tot; }
+  const btns = [
+    ['💬 คอมเมนต์บอกหน่อย', at[0], 'rgba(255,255,255,.95)', '#14213d'],
+    ['👥 แท็กเพื่อนที่จะไปด้วยกัน', at[1], 'rgba(255,255,255,.95)', '#14213d'],
+    ['🔔 กดติดตาม', at[3], '#ff2d55', '#ffffff'],
+  ];
+  btns.forEach(([txt, ta, bg, fg], i) => {
+    const p = clamp((t - ta) / .35); if (p <= 0) return;
+    const big = i === 2, pulse = big ? 1 + .06 * Math.sin((t - ta) * 9) * clamp((t - ta - .4) / .3) : 1;
+    const s = (.6 + .4 * easeOutBack(p)) * pulse, y = H * (.24 + i * .1) + (big ? 20 : 0);
+    ctx.save(); ctx.globalAlpha = Math.min(p * 2, 1); ctx.translate(W / 2, y); ctx.scale(s, s);
+    ctx.font = `700 ${big ? 76 : 54}px Kanit, "Segoe UI Emoji"`; const w = ctx.measureText(txt).width + (big ? 130 : 90), h = big ? 140 : 104;
+    ctx.fillStyle = bg; ctx.shadowColor = big ? 'rgba(255,45,85,.6)' : 'rgba(0,0,0,.35)'; ctx.shadowBlur = big ? 40 : 16;
+    ctx.beginPath(); ctx.roundRect(-w / 2, -h / 2, w, h, h / 2); ctx.fill(); ctx.shadowBlur = 0;
+    ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(txt, 0, 4); ctx.restore();
+    if (big) {   // นิ้วกดปุ่ม
+      const tp = (t - ta - .5) % 1.2, tap = tp > 0 && tp < .25;
+      if (t - ta > .5) { ctx.save(); ctx.font = '110px "Segoe UI Emoji"'; ctx.textAlign = 'center';
+        ctx.fillText('👆', W / 2 + 170, y + 150 + (tap ? -18 : 0)); ctx.restore();
+        if (tap) { ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,' + (1 - tp / .25) + ')'; ctx.lineWidth = 6;
+          ctx.beginPath(); ctx.arc(W / 2 + 160, y + 50, 30 + tp * 200, 0, 7); ctx.stroke(); ctx.restore(); }
+      }
+    }
+  });
+  const hp = clamp((t - at[0] - .2) / .4);   // หัวใจลอย
+  for (let i = 0; i < 10; i++) {
+    const ph = ((t - at[0]) * .5 + i * .13) % 1; if (hp <= 0) break;
+    ctx.save(); ctx.globalAlpha = hp * (1 - ph) * .9; ctx.font = `${50 + (i % 3) * 14}px "Segoe UI Emoji"`;
+    ctx.fillText(i % 2 ? '❤️' : '❄️', W - 150 + Math.sin(i * 2 + t * 2) * 40, H * .62 - ph * 500); ctx.restore();
+  }
+}
+function credit() {
+  ctx.save(); ctx.font = 'italic 22px Tahoma, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.75)';
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 4;
+  ctx.fillText('Tiles © Esri — Source: Esri, Vantor, Earthstar Geographics,', 34, H - 78);
+  ctx.fillText('and the GIS User Community · Elevation: AWS Terrain Tiles (SRTM)', 34, H - 48);
+  ctx.restore();
+}
+
+// ================================================================ frame
+window.TOTAL = T;
+window.renderAt = function (t, q = 0.93) {
+  const [tgt, dist, az, el] = camAt(t);
+  const A = az * Math.PI / 180, E = el * Math.PI / 180;
+  camera.position.set(tgt.x + dist * Math.cos(E) * Math.sin(A), tgt.y + dist * Math.sin(E), tgt.z + dist * Math.cos(E) * Math.cos(A));
+  const gy = Y(hAt(camera.position.x, camera.position.z)) + 0.08;   // กันกล้องมุดดิน
+  if (camera.position.y < gy) camera.position.y = gy;
+  camera.lookAt(tgt); camera.updateMatrixWorld();
+  U.uCam.value.copy(camera.position);
+
+  const tint = ramp(t, st('height') + 1.0, 0.3) * (1 - ramp(t, st('frost') + 0.1, 1.0));
+  U.uTint.value = 0.85 * tint;
+  U.uReveal.value = t < st('frost') + 1.5 ? 1.05 * ramp(t, st('height') + 1.1, 2.0) : 0;
+  const pal = ramp(t, st('result') - 0.2, 1.2) * (1 - ramp(t, st('frost') + 0.1, 1.0));
+  U.uPal.value = pal;
+  const frost = ramp(t, st('frost') + 0.1, 1.0) * (1 - ramp(t, st('newyear') + 0.3, 1.0));
+  U.uFrost.value = frost;
+  U.uWhite.value = 0;
+  cloudMat.opacity = 0;
+  SEA.uTime.value = t;
+  SEA.uSea.value = Math.max(1 - ramp(t, st('crowd') + .8, 1.2), ramp(t, st('frost') - .3, 1.2) * (1 - ramp(t, st('newyear') + .4, 1.2)), ramp(t, st('cta'), 1.2));
+
+  const face = (obj, target = camera.position) => { obj.rotation.y = Math.atan2(target.x - obj.position.x, target.z - obj.position.z); };
+  face(hiker.root); face(friend.root); face(officer.root);
+  const mode = t < st('crowd') + .5 ? 'shiver' : t > st('cta') - .2 ? 'wave' : (t > st('frost') - .3 && t < st('newyear')) ? 'shiver' : 'look';
+  poseHiker(hiker, mode, t);
+  poseHiker(friend, t > st('cta') - .2 ? 'wave' : 'look', t + 1.7);
+  friend.root.visible = t > st('newyear') - .5;
+  poseHiker(officer, 'direct', t);
+  const cold = mode === 'shiver';
+  breath.forEach((b, i) => {
+    const ph = ((t * .8 + i / 3) % 1);
+    const dir = camera.position.clone().sub(HIKER).setY(0).normalize();
+    b.position.copy(HIKER).addScaledVector(dir, CH * (.3 + ph * .6)); b.position.y += CH * (1.62 + ph * .25);
+    const s = CH * (.15 + ph * .55); b.scale.set(s, s * .7, 1);
+    b.material.opacity = cold ? (1 - ph) * .8 : 0;
+  });
+  { const w1 = [[st('newyear') + .2, en('newyear') + .2], [st('cta'), T + 9]];
+    updateCrowd(t, [[[st('crowd') + .1, st('why') + .3], ...w1], w1]); }
+  updateCars(t, sc.cars ? ramp(t, st('cars') - .4, .6) * (1 - ramp(t, st('staff') + .8, .8)) : 0);
+  ridgeCore.visible = ridgeGlow.visible = false;
+
+  renderer.render(scene, camera);
+  ctx.drawImage(glCanvas, 0, 0);
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, H * 0.75);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.35)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+
+  sparkles(t, Math.max(frost, 1 - ramp(t, st('crowd'), .6)));
+  marker(SUMMIT, 'ดอยอินทนนท์ จ.เชียงใหม่', t, st('today') + 0.9, en('today') + .4, { lift: 150, size: 46 });
+  heightLine(t, st('height') + 0.05, st('low') + 0.1);
+  marker(LOW, '~' + fmtM(HLOW), t, st('low') + 0.4, en('low') + .4, { color: '#3fd16b', lift: 140 });
+  legend(t, tint, pal);
+  lapseGraphic(t); tempCards(t); dayCards(t); barChart(t); scenePills(t);
+  bigText(t); subtitle(t); credit();
+  endCard(t);
+  const fadeOut = 0;
+  if (fadeOut > 0) { ctx.fillStyle = `rgba(255,255,255,${fadeOut})`; ctx.fillRect(0, 0, W, H); }
+  return out.toDataURL('image/jpeg', q);
+};
+window.DBG = () => ({ baseAz, HIKER: HIKER.toArray(), CHEDI: CHEDI.toArray(), SUMMIT: SUMMIT.toArray(), cam: camera.position.toArray() });
+window.READY = true;
+</script>
+</body>
+</html>
