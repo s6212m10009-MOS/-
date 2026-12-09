@@ -1,2 +1,4 @@
 node_modules/
+clip/bangkok/node_modules
+clip/bangkok/out/
 clip/out/*.mp4

@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><style>html,body{margin:0;background:#111}canvas{display:block}</style></head>
+<body><canvas id="c" width="1080" height="1920"></canvas>
+<script>
+// คลิป "ฝนมาแล้ว ฝุ่นกรุงเทพฯ หายจริงไหม?" — แผนที่ดาวเทียม + กราฟรายชั่วโมง (canvas 2D)
+// ข้อมูลทั้งหมดอ่านจาก /data.json  เวลาแต่ละฉากอ่านจาก /timeline.json
+const W = 1080, H = 1920;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const RED = '#ff3b30', GREEN = '#34c759', ORANGE = '#ff9f0a', YEL = '#ffd60a', GRAY = '#8e8e93';
+const SRC_LABEL = 'ข้อมูล: Air4Thai กรมควบคุมมลพิษ 9-10 ธ.ค. 2569 (ค่ารายชั่วโมง เฉลี่ยสถานีใน กทม.)';
+const NOTE_THRESH = 'เกณฑ์ 37.5 เป็นมาตรฐานเฉลี่ย 24 ชั่วโมง การเทียบกับค่ารายชั่วโมงเป็นการเทียบคร่าวๆ';
+const NOTE_RAIN = 'เวลาฝนตกมาจากแบบจำลองอากาศ Open-Meteo ไม่ใช่เครื่องวัดฝน';
+const NOTE_PIN = 'ตำแหน่งหมุดเป็นภาพประกอบ ไม่ใช่ที่ตั้งสถานีจริง';
+
+const R = i => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+
+let TL, DATA, sat, scenes = {}, order = [];
+const st = k => scenes[k].start, en = k => scenes[k].end;
+
+// ---------- pins (ตำแหน่งเป็นภาพประกอบ) ----------
+const NP = 76, pins = [];
+for (let i = 0; i < NP; i++) {
+  const a = R(i * 3 + 1) * Math.PI * 2, r = Math.sqrt(R(i * 3 + 2)) * (0.3 + 0.7 * R(i * 3 + 3));
+  pins.push({ dx: Math.cos(a) * r * 520, dy: Math.sin(a) * r * 760, key: R(i * 5 + 7) });
+}
+const rank = pins.map(p => p.key).map((k, i, arr) => arr.filter(z => z < k).length);
+
+// ---------- text helpers ----------
+function txt(s, x, y, size, color = '#fff', o = {}) {
+  ctx.save(); ctx.font = `${o.w || 700} ${size}px Kanit`; ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle';
+  ctx.globalAlpha = o.a ?? 1; ctx.lineJoin = 'round';
+  if (o.stroke !== 0) { ctx.lineWidth = o.stroke || size * 0.16; ctx.strokeStyle = o.sc || 'rgba(8,14,28,.95)'; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
+}
+function fitSize(s, size, maxW, min = 48) { ctx.font = `700 ${size}px Kanit`; while (ctx.measureText(s).width > maxW && size > min) { size -= 2; ctx.font = `700 ${size}px Kanit`; } return size; }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function pill(x, y, w, h, fill, r = 28) { ctx.save(); ctx.fillStyle = fill; rr(x, y, w, h, r); ctx.fill(); ctx.restore(); }
+function wrap(s, size, maxW) {
+  ctx.font = `600 ${size}px Kanit`; const out = []; let line = '';
+  for (const w of s.split(' ')) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; }
+  out.push(line); return out;
+}
+
+// ---------- map ----------
+function view(t) {
+  const k = ease(t / TL.total), zoom = 1.0 + 0.12 * k, cx = 0.6 + 0.012 * Math.sin(t * 0.18), cy = 0.54 + 0.01 * k;
+  const sh = sat.height / zoom, sw = sh * 9 / 16;
+  const sx = clamp(cx * sat.width - sw / 2, 0, sat.width - sw), sy = clamp(cy * sat.height - sh / 2, 0, sat.height - sh);
+  return { sx, sy, sw, sh, cxp: cx * sat.width, cyp: cy * sat.height };
+}
+const proj = (v, px, py) => [(px - v.sx) / v.sw * W, (py - v.sy) / v.sh * H];
+function drawMap(v) {
+  ctx.drawImage(sat, v.sx, v.sy, v.sw, v.sh, 0, 0, W, H);
+  ctx.fillStyle = 'rgba(10,20,40,.22)'; ctx.fillRect(0, 0, W, H);
+}
+function haze(t, a) {
+  ctx.save(); ctx.fillStyle = `rgba(176,140,96,${a * 0.55})`; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 9; i++) {
+    const x = (R(i + 1) * W + t * (8 + 4 * (i % 3)) * (i % 2 ? 1 : -1) + W * 3) % W, y = R(i + 20) * H, rad = 380 + R(i + 40) * 260;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, rad); g.addColorStop(0, `rgba(190,150,100,${a * 0.6})`); g.addColorStop(1, 'rgba(190,150,100,0)');
+    ctx.fillStyle = g; ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  }
+  ctx.restore();
+}
+function rain(t, a, x0 = 0, x1 = W) {
+  ctx.save(); ctx.strokeStyle = `rgba(190,225,255,${0.75 * a})`; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.beginPath();
+  for (let i = 0; i < 170; i++) {
+    const x = x0 + R(i + 100) * (x1 - x0), y = (R(i + 300) * H + t * (900 + 300 * R(i))) % (H + 120) - 60;
+    ctx.moveTo(x, y); ctx.lineTo(x - 14, y + 70);
+  }
+  ctx.stroke(); ctx.restore();
+}
+function dust(t, a) {
+  ctx.save();
+  for (let i = 0; i < 110; i++) {
+    const x = (R(i + 500) * W + t * 14 * (R(i + 1) - .3) + W * 2) % W, y = (R(i + 700) * H + Math.sin(t * .7 + i) * 18 + H) % H, r = 7 + R(i + 900) * 12;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r * 2.4); g.addColorStop(0, `rgba(210,170,110,${.85 * a})`); g.addColorStop(1, 'rgba(210,170,110,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r * 2.4, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---------- pins ----------
+function drawPins(t, v, redCount, grayCount, pulse = 0, size = 1) {
+  for (let i = 0; i < NP; i++) {
+    const [x, y] = proj(v, v.cxp + pins[i].dx, v.cyp + pins[i].dy);
+    const gray = rank[i] >= NP - grayCount, red = !gray && rank[i] < redCount;
+    const col = gray ? GRAY : red ? RED : GREEN, r = 24 * size * (red && pulse ? 1 + .12 * Math.sin(t * 6 + i) : 1);
+    ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 10; ctx.fillStyle = col; ctx.strokeStyle = '#fff'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+}
+
+// ---------- chart ----------
+function drawChart(x, y, w, h, labels, vals, prog, o = {}) {
+  const th = DATA.threshold, yMax = 80, L = 120, Rr = 50, T = 70, B = 100, pw = w - L - Rr, ph = h - T - B, n = vals.length;
+  pill(x, y, w, h, 'rgba(10,18,32,.84)', 36);
+  const X = i => x + L + i * pw / (n - 1), Y = v => y + T + ph * (1 - v / yMax);
+  ctx.save(); ctx.font = '600 34px Kanit'; ctx.textBaseline = 'middle';
+  for (const g of [0, 20, 40, 60, 80]) {
+    ctx.strokeStyle = 'rgba(255,255,255,.16)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x + L, Y(g)); ctx.lineTo(x + w - Rr, Y(g)); ctx.stroke();
+    ctx.fillStyle = '#cfd8e3'; ctx.textAlign = 'right'; ctx.fillText(g, x + L - 14, Y(g));
+  }
+  ctx.fillStyle = '#cfd8e3'; ctx.textAlign = 'center';
+  for (let i = 0; i < n; i++) if ((i % 3 === 0 && i <= n - 3) || i === n - 1) ctx.fillText(labels[i], X(i), y + h - B + 44);
+  ctx.setLineDash([16, 12]); ctx.strokeStyle = RED; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(x + L, Y(th)); ctx.lineTo(x + w - Rr, Y(th)); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = RED; ctx.textAlign = 'right'; ctx.font = '700 34px Kanit'; ctx.fillText('เกณฑ์ 37.5', x + w - Rr, Y(th) - 26);
+  ctx.fillStyle = '#cfd8e3'; ctx.textAlign = 'left'; ctx.font = '600 32px Kanit'; ctx.fillText('µg/m³', x + 24, y + 34);
+  ctx.restore();
+  if (o.rainIdx != null && o.rainA > 0) {
+    ctx.save(); ctx.globalAlpha = o.rainA; ctx.fillStyle = 'rgba(80,160,255,.34)'; ctx.fillRect(X(o.rainIdx), y + T, X(n - 1) - X(o.rainIdx), ph);
+    ctx.strokeStyle = 'rgba(190,225,255,.9)'; ctx.lineWidth = 3; ctx.setLineDash([10, 8]); ctx.beginPath(); ctx.moveTo(X(o.rainIdx), y + T); ctx.lineTo(X(o.rainIdx), y + T + ph); ctx.stroke(); ctx.setLineDash([]);
+    ctx.restore(); txt('ฝนเริ่มราว ' + labels[o.rainIdx], X(o.rainIdx) + 12, y + T + 40, 40, '#cfe8ff', { align: 'left', a: o.rainA });
+  }
+  // เส้นค่าฝุ่น: เหนือเกณฑ์สีแดง ใต้เกณฑ์สีเขียว
+  const g = ctx.createLinearGradient(0, Y(yMax), 0, Y(0)); const f = 1 - th / yMax;
+  g.addColorStop(0, RED); g.addColorStop(f - 0.001, RED); g.addColorStop(f + 0.001, GREEN); g.addColorStop(1, GREEN);
+  const last = prog * (n - 1), li = Math.floor(last);
+  ctx.save(); ctx.strokeStyle = g; ctx.lineWidth = 14; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.beginPath();
+  let ex = X(0), ey = Y(vals[0]); ctx.moveTo(ex, ey);
+  for (let i = 1; i <= Math.min(li, n - 1); i++) { ex = X(i); ey = Y(vals[i]); ctx.lineTo(ex, ey); }
+  if (li < n - 1) { const fr = last - li; ex = lerp(X(li), X(li + 1), fr); const ev = lerp(vals[li], vals[li + 1], fr); ey = Y(ev); ctx.lineTo(ex, ey); }
+  ctx.stroke(); ctx.restore();
+  const curV = li < n - 1 ? lerp(vals[li], vals[li + 1], last - li) : vals[n - 1];
+  ctx.save(); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex, ey, 17, 0, 7); ctx.fill(); ctx.restore();
+  txt(Math.round(curV), clamp(ex, x + 90, x + w - 90), ey - 52, 56, curV > th ? '#ff8f87' : '#8df0a4');
+  for (const m of (o.marks || [])) {
+    if (!(m.a > 0)) continue;
+    ctx.save(); ctx.globalAlpha = m.a; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(m.i), Y(vals[m.i]) + 18); ctx.lineTo(X(m.i), y + T + ph); ctx.stroke(); ctx.restore();
+    txt(m.text, clamp(X(m.i), x + 170, x + w - 170), Y(0) - 70 - (m.lift || 0), 40, '#fff', { a: m.a });
+  }
+}
+
+// ---------- ฉากโทรศัพท์ + หน้ากาก ----------
+function drawPhone(t, a) {
+  const px = 270, py = 190, pw = 540, ph = 880;
+  ctx.save(); ctx.globalAlpha = a; ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 40;
+  ctx.fillStyle = '#16181d'; rr(px, py, pw, ph, 70); ctx.fill(); ctx.shadowBlur = 0;
+  ctx.fillStyle = '#f4f6fa'; rr(px + 22, py + 22, pw - 44, ph - 44, 52); ctx.fill();
+  ctx.fillStyle = '#243b6b'; ctx.beginPath(); ctx.roundRect(px + 22, py + 22, pw - 44, 130, [52, 52, 0, 0]); ctx.fill();
+  ctx.restore();
+  txt('Air4Thai', px + pw / 2, py + 88, 54, '#fff', { stroke: 0, a });
+  const levels = [['ดีมาก', '#3fa9f5'], ['ดี', '#34c759'], ['ปานกลาง', '#ffd60a'], ['เริ่มมีผลต่อสุขภาพ', ORANGE], ['มีผลต่อสุขภาพ', RED]];
+  levels.forEach(([lab, col], i) => {
+    const yy = py + 190 + i * 128, hl = i === 3, pulse = hl ? 1 + .04 * Math.sin(t * 5) : 1;
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(px + pw / 2, yy + 52); ctx.scale(pulse, pulse);
+    ctx.fillStyle = col; rr(-pw / 2 + 50, -52, pw - 100, 104, 28); ctx.fill();
+    if (hl) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 8; ctx.stroke(); }
+    ctx.restore();
+    txt(lab, px + pw / 2, yy + 52, fitSize(lab, 46, pw - 140), i === 2 ? '#222' : '#fff', { stroke: i === 2 ? 0 : 5, a });
+  });
+}
+function drawMask(cx, cy, a) {
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(cx, cy);
+  ctx.strokeStyle = '#e8edf5'; ctx.lineWidth = 10; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-170, -30); ctx.bezierCurveTo(-270, -70, -270, 70, -170, 40); ctx.moveTo(170, -30); ctx.bezierCurveTo(270, -70, 270, 70, 170, 40); ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.shadowColor = 'rgba(0,0,0,.4)'; ctx.shadowBlur = 22;
+  ctx.beginPath(); ctx.moveTo(-190, -70); ctx.quadraticCurveTo(0, -130, 190, -70); ctx.quadraticCurveTo(230, 40, 120, 110); ctx.quadraticCurveTo(0, 160, -120, 110); ctx.quadraticCurveTo(-230, 40, -190, -70); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0; ctx.strokeStyle = '#c9d2e0'; ctx.lineWidth = 5; ctx.stroke(); ctx.restore();
+  txt('N95', cx, cy + 12, 96, '#243b6b', { stroke: 0, a });
+}
+
+// ---------- ฉากโหวต ----------
+function drawVote(t, k) {
+  const cards = [['ฝนตก', '#2e7be4', 300], ['ฝุ่นหนา', '#a8733a', 820]];
+  cards.forEach(([lab, col, y0], i) => {
+    const a = ease((k - i * .12) * 3), dy = (1 - a) * 80;
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(0, dy); pill(90, y0, 900, 440, col, 56);
+    ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 8; rr(90, y0, 900, 440, 56); ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(0, dy);
+    if (i === 0) { ctx.strokeStyle = '#d8ecff'; ctx.lineWidth = 12; ctx.lineCap = 'round'; ctx.beginPath(); for (let j = 0; j < 7; j++) { const x = 250 + j * 95, y = y0 + 70 + (j % 2) * 40; ctx.moveTo(x, y); ctx.lineTo(x - 22, y + 70); } ctx.stroke(); }
+    else { for (let j = 0; j < 18; j++) { ctx.fillStyle = `rgba(235,205,160,${.55 + .4 * R(j)})`; ctx.beginPath(); ctx.arc(200 + R(j + 5) * 680, y0 + 60 + R(j + 9) * 110, 12 + R(j) * 16, 0, 7); ctx.fill(); } }
+    ctx.restore();
+    txt(lab, W / 2, y0 + 300 + dy, 150, '#fff', { a });
+  });
+}
+
+// ---------- เฟรม ----------
+function sceneAt(t) { let cur = order[0]; for (const k of order) if (t >= scenes[k].start - 0.001) cur = k; return cur; }
+function drawFrame(t) {
+  const sk = sceneAt(t), s = scenes[sk], idx = order.indexOf(sk);
+  const segEnd = idx < order.length - 1 ? scenes[order[idx + 1]].start : TL.total;
+  const sT = t - s.start, sD = Math.max(.5, segEnd - s.start), k = clamp(sT / sD);
+  const v = view(t);
+  drawMap(v);
+  const st_ = DATA.stations;
+  // หมอก/ฝน ตามฉาก
+  let hz = 0.18;
+  if (sk === 's1') hz = .55; else if (sk === 's2') hz = .6;
+  else if (sk === 's3') hz = lerp(.6, .22, ease(k)); else if (sk === 's4' || sk === 's5') hz = .24;
+  else if (sk === 's6') hz = .28; else if (sk === 's7') hz = lerp(.12, .55, ease(k));
+  if (sk === 's1') {
+    ctx.save(); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(660, 0); ctx.lineTo(420, H); ctx.lineTo(0, H); ctx.clip(); haze(t, hz); ctx.restore();
+    ctx.save(); ctx.beginPath(); ctx.moveTo(660, 0); ctx.lineTo(W, 0); ctx.lineTo(W, H); ctx.lineTo(420, H); ctx.clip();
+    ctx.fillStyle = 'rgba(20,50,100,.38)'; ctx.fillRect(0, 0, W, H); rain(t, 1); ctx.restore();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(660, 0); ctx.lineTo(420, H); ctx.stroke();
+  } else if (sk !== 's8' && sk !== 's9') haze(t, hz);
+  if (sk === 's4') rain(t, ease((k - .72) * 5) * .8);
+  if (sk === 's5') { dust(t, 1); rain(t, .9); }
+  if (sk === 's8' || sk === 's9') { ctx.fillStyle = 'rgba(10,18,36,.55)'; ctx.fillRect(0, 0, W, H); }
+
+  // ภาพหลักของแต่ละฉาก
+  const night = DATA.night, day = DATA.day;
+  if (sk === 's1') {
+    const a = 1, d = 0; // เฟรมแรกต้องเห็นชื่อเรื่องทันที
+    pill(40, 240, 1000, 470, 'rgba(10,18,32,.62)', 48);
+    txt('ฝนมาแล้ว', W / 2, 360, 190, '#fff');
+    txt('ฝุ่นหายไหม?', W / 2, 590, 170, YEL);
+    txt('หมอกฝุ่น', 200, 1020, 70, '#ffe2b0', { a: 1 }); txt('ฝนตก', 840, 1020, 70, '#cfe8ff');
+  }
+  if (sk === 's2' || sk === 's3') {
+    const early = sk === 's2';
+    const prog = early ? 0 : ease(k * 1.15);
+    const v0 = night.pm[3], v1 = night.pm[night.pm.length - 1];
+    const val = early ? v0 : lerp(v0, v1, prog);
+    const mins = early ? 21 * 60 : (21 * 60 + 540 * prog) % 1440, hh = Math.floor(mins / 60), mm = Math.floor(mins % 60);
+    const redN = early ? st_.red21 : Math.round(lerp(st_.red21, st_.red06, prog));
+    const gray = early ? 0 : Math.round(lerp(0, NP - st_.active06, prog));
+    drawPins(t, v, redN, gray, early ? 1 : 0);
+    pill(60, 230, 960, 560, 'rgba(10,18,32,.86)', 56);
+    txt(`${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} น.`, W / 2, 310, 110, '#fff');
+    txt('ฝุ่น PM2.5 เฉลี่ยทั้งกรุง', W / 2, 415, 62, '#dbe4f0', { w: 600, stroke: 0 });
+    const col = val > 37.5 ? (val > 50 ? RED : ORANGE) : GREEN;
+    txt(Math.round(val), W / 2, 585, 270, col);
+    txt('µg/m³', W / 2, 725, 50, '#dbe4f0', { w: 600, stroke: 0 });
+    const lab = early ? `หมุดแดง ${st_.red21} จาก ${NP} สถานี` : `หมุดแดง ${redN} สถานี`;
+    pill(110, 820, 860, 112, 'rgba(10,18,32,.88)', 56); txt(lab, W / 2, 876, fitSize(lab, 66, 800), early ? '#ff8f87' : '#fff');
+  }
+  if (sk === 's4') {
+    txt('ฝุ่นลงก่อนฝนตก', W / 2, 290, 110, YEL);
+    const prog = ease(k / .62), ri = night.hours.indexOf(night.rainHour);
+    drawChart(50, 380, 980, 920, night.hours, night.pm, prog, {
+      rainIdx: ri, rainA: ease((k - .7) * 6),
+      marks: [{ i: 3, text: 'สูงสุด 21–22 น.', a: ease((k - .22) * 8), lift: 300 }, { i: 5, text: 'เริ่มลง 23 น.', a: ease((k - .42) * 8), lift: 110 }]
+    });
+  }
+  if (sk === 's5') {
+    pill(60, 250, 960, 400, 'rgba(10,18,32,.72)', 56);
+    txt('ฝนปรอยๆ', W / 2, 370, 150, '#cfe8ff');
+    txt('ฝุ่น PM2.5 ยังลอยอยู่', W / 2, 550, 92, '#ffe2b0');
+  }
+  if (sk === 's6') {
+    drawPins(t, v, st_.red06, NP - st_.active06, 1, 1.15);
+    pill(60, 230, 960, 310, 'rgba(10,18,32,.86)', 56);
+    txt('ยังเกินมาตรฐาน', W / 2, 305, 74, '#fff');
+    txt('16 จุด', W / 2, 442, 190, RED);
+    pill(80, 570, 920, 120, 'rgba(10,18,32,.9)', 60);
+    const lab = `06:00 น. ${st_.red06} จาก ${st_.active06} สถานี`; txt(lab, W / 2, 630, fitSize(lab, 72, 860), '#fff');
+  }
+  if (sk === 's7') {
+    txt('เมื่อวาน 9 ธ.ค.', W / 2, 290, 100, '#fff');
+    const prog = ease(k / .85), n = day.pm.length;
+    drawChart(50, 380, 980, 920, day.hours, day.pm, prog, {
+      marks: [{ i: 0, text: '03:00 ยังดี', a: ease(k * 6), lift: 70 }, { i: n - 1, text: `16:00 เกิน ${st_.red16} จุด`, a: ease((k - .8) * 8), lift: 330 }]
+    });
+  }
+  if (sk === 's8') {
+    drawPhone(t, ease(k * 5));
+    drawMask(W / 2, 1230, ease((k - .45) * 4));
+    txt('ถ้าขึ้นสีส้ม', W / 2, 1100, 74, ORANGE, { a: ease((k - .3) * 5) });
+  }
+  if (sk === 's9') drawVote(t, k);
+
+  // ป้าย + ซับไตเติล
+  pill(30, 40, 620, 80, 'rgba(10,18,32,.78)', 40); txt('เล่าไม่รู้บ้าง...รู้บ้าง', 60, 82, 46, '#fff', { align: 'left', stroke: 0 });
+  const chunks = s.text.split('|'), len = chunks.reduce((a, c) => a + c.length, 0);
+  const sk0 = clamp((t - s.start) / Math.max(.5, s.end - s.start)); let acc = 0, ci = chunks.length - 1;
+  for (let i = 0; i < chunks.length; i++) { acc += chunks[i].length / len; if (sk0 <= acc) { ci = i; break; } }
+  if (t >= s.start - .05) {
+    const c = chunks[ci], sz = fitSize(c, 88, 980, 60); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(c).width;
+    pill(W / 2 - tw / 2 - 36, 1440, tw + 72, sz + 56, 'rgba(8,14,28,.72)', 40); txt(c, W / 2, 1440 + (sz + 56) / 2 + 2, sz, '#fff');
+  }
+  // หมายเหตุข้อมูล
+  const notes = [SRC_LABEL];
+  if (['s2', 's3', 's6', 's7'].includes(sk)) notes.push(NOTE_THRESH);
+  if (sk === 's4') notes.push(NOTE_RAIN);
+  if (['s2', 's3', 's6'].includes(sk)) notes.push(NOTE_PIN);
+  const lines = notes.flatMap(n => wrap(n, 30, 940)); const bh = lines.length * 40 + 28, by = 1880 - bh - 30;
+  pill(40, by, 1000, bh, 'rgba(8,14,28,.8)', 26);
+  lines.forEach((l, i) => txt(l, 70, by + 14 + 20 + i * 40, 30, '#dbe4f0', { align: 'left', w: 600, stroke: 0 }));
+  txt('ภาพ: Esri World Imagery', W - 40, 1900, 22, 'rgba(255,255,255,.7)', { align: 'right', w: 600, stroke: 0 });
+  // ป้ายเตือนเมื่อข้อมูลยังเป็นร่าง
+  if (DATA.provisional) {
+    ctx.save(); ctx.globalAlpha = .92; ctx.fillStyle = '#c1121f'; rr(30, 130, 1020, 74, 20); ctx.fill(); ctx.restore();
+    txt('ร่างตัวอย่าง: ข้อมูลกราฟยังไม่ใช่ค่าจริง ห้ามเผยแพร่', W / 2, 168, 40, '#fff', { stroke: 0 });
+  }
+}
+
+async function init() {
+  const fonts = [new FontFace('Kanit', 'url(Kanit-Bold.ttf)', { weight: '700' }), new FontFace('Kanit', 'url(Kanit-SemiBold.ttf)', { weight: '600' })];
+  for (const f of fonts) { await f.load(); document.fonts.add(f); }
+  TL = await (await fetch('/timeline.json')).json(); DATA = await (await fetch('/data.json')).json();
+  sat = new Image(); sat.src = 'sat.jpg'; await sat.decode();
+  TL.lines.forEach(l => { scenes[l.scene] = l; order.push(l.scene); });
+  window.TOTAL = TL.total;
+  window.renderAt = t => { drawFrame(t); return cv.toDataURL('image/jpeg', 0.92); };
+  window.DBG = () => ({ scene: sceneAt(0) });
+  window.READY = true;
+}
+init();
+</script></body></html>
