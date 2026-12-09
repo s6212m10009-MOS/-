@@ -15,11 +15,13 @@ for k in range(int(T / bar) + 1):
     # bass pulse ทุก 0.5 วิ
     f = note(c[0] - 12)
     for b in np.arange(0, bar, 0.5):
+        if s + b < 10: continue   # 10 วิแรกไม่มีจังหวะ/เอฟเฟกต์
         mb = m & (t >= s + b) & (t < s + b + .45); tb = t[mb] - s - b
         out[mb] += np.sin(2*np.pi*f*tb) * np.exp(-tb * 7) * .22
 # ticks hi-hat เบาๆ
 rng = np.random.default_rng(1)
 for b in np.arange(0.25, T, 0.5):
+    if b < 10: continue
     i = int(b * SR); n = int(.04 * SR)
     if i + n < len(out): out[i:i+n] += rng.standard_normal(n) * np.exp(-np.arange(n)/SR*90) * .025
 fade = np.clip(np.minimum(t / 1.0, (T - t) / 2.0), 0, 1); out *= fade
