@@ -7,7 +7,7 @@ for i, l in enumerate(sc):
     trim = "silenceremove=start_periods=1:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_threshold=-45dB,areverse"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", f"audio/raw/r{i:02d}.mp3", "-af", trim, "-b:a", "160k", f"audio/l{i:02d}.mp3"], check=True)
     d = dur(f"audio/l{i:02d}.mp3"); lines.append({**{k: l[k] for k in ("scene", "text", "sfx")}, "start": round(t, 3), "end": round(t + d, 3)})
-    t += d + GAP + (0.35 if i in (3,) else 0)   # หลังฉากยกญี่ปุ่นมาวาง เว้นให้ภาพทำงาน
+    t += d + GAP + (0.35 if i in (0, 4) else 0)   # หลังฉากยกญี่ปุ่นมาวาง เว้นให้ภาพทำงาน
 T = round(t + 1.6, 2); json.dump({"total": T, "lines": lines}, open("timeline.json", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 # ดนตรี: pad นุ่มๆ + ชีพจรเบส (โทนสดใส สารคดี)
 tt = np.arange(int(T * SR)) / SR; note = lambda m: 440 * 2 ** ((m - 69) / 12)
@@ -24,9 +24,9 @@ out *= np.clip(np.minimum(tt / 1.0, (T - tt) / 2.0), 0, 1); out = out / np.abs(o
 with wave.open("audio/music.wav", "wb") as w:
     w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR); w.writeframes((np.stack([out, out], 1) * 32767).astype("<i2").tobytes())
 # SFX แต่ละฉาก: [ชื่อ, หน่วงจากต้นฉาก(วิ), ระดับเสียง]
-SFX = {"s1": [("whoosh", -0.4, .7)], "s2": [("swoosh", 0, .55)], "s3": [("stretch", .8, .55)], "s4": [("fly", .3, .65)],
-       "s5": [("pop", .2, .5)], "s6": [("ruler", .3, .6)], "s7": [("waves", 0, .35)], "s8": [("waves2", 0, .3)],
-       "s9": [("rise", .2, .55)], "s10": [("ding", .1, .6), ("stamp", 1.6, .6), ("stamp", 1.9, .6)]}
+SFX = {"s1": [("whoosh", -0.3, .7)], "s2": [("fly", .1, .5)], "s3": [("swoosh", 0, .55)], "s4": [("stretch", .8, .55)], "s5": [("fly", .3, .65)],
+       "s6": [("pop", .2, .5)], "s7": [("ruler", .3, .6)], "s8": [("waves", 0, .35)], "s9": [("waves2", 0, .3)],
+       "s10": [("rise", .2, .55)], "s11": [("ding", .1, .6), ("stamp", 1.6, .6), ("stamp", 1.9, .6)]}
 args = ["ffmpeg", "-v", "error", "-y", "-i", "audio/music.wav"]; filt, vo, fx = [], [], []; n = 1
 for i, l in enumerate(lines):
     args += ["-i", f"audio/l{i:02d}.mp3"]; d = int(l["start"] * 1000)
