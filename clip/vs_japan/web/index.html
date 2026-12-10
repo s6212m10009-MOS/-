@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><style>html,body{margin:0;background:#111}canvas{display:block}</style></head>
+<body><canvas id="c" width="1080" height="1920"></canvas>
+<script>
+// คลิป "ไทย vs ญี่ปุ่น ใครใหญ่กว่า" — แผนที่ดาวเทียมเอเชีย (canvas 2D) ไม่มีเอฟเฟกต์สั่นภาพ
+const W = 1080, H = 1920;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const TH_C = '#3fa9f5', JP_C = '#ff4d5e', YEL = '#ffd60a';
+const SRC = 'ข้อมูล: CIA World Factbook (พื้นที่ ชายฝั่ง ยอดเขา) · GSI ญี่ปุ่น 2566 (จำนวนเกาะ) · ความยาววัดจากแผนที่ Natural Earth';
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+let TL, sat, D, scenes = {}, order = [];
+
+function txt(s, x, y, size, color = '#fff', o = {}) {
+  ctx.save(); ctx.font = `${o.w || 700} ${size}px Kanit`; ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle';
+  ctx.globalAlpha = o.a ?? 1; ctx.lineJoin = 'round';
+  if (o.stroke !== 0) { ctx.lineWidth = o.stroke || size * 0.16; ctx.strokeStyle = o.sc || 'rgba(8,14,28,.95)'; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
+}
+function fitSize(s, size, maxW, min = 40) { ctx.font = `700 ${size}px Kanit`; while (ctx.measureText(s).width > maxW && size > min) { size -= 2; ctx.font = `700 ${size}px Kanit`; } return size; }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function pill(x, y, w, h, fill, r = 28, a = 1) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = fill; rr(x, y, w, h, r); ctx.fill(); ctx.restore(); }
+function wrap(s, size, maxW) {
+  ctx.font = `600 ${size}px Kanit`; const out = []; let line = '';
+  for (const w of s.split(' ')) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; }
+  out.push(line); return out;
+}
+
+// ---------- กล้อง [cx, cy, zoom] (zoom 1 = สูงเต็มภาพ) ----------
+const CAM = { s1: [.545, .40, .62], s2: [.545, .40, .66], s3: [.545, .40, .64], s4: [.42, .52, .9], s5: [.25, .63, 2.4],
+  s6: [.25, .63, 2.2], s7: [.72, .30, 1.9], s8: [.72, .30, 1.8], s9: [.5, .42, .9], s10: [.545, .40, .7] };
+function sceneAt(t) { let cur = order[0]; for (const k of order) if (t >= scenes[k].start - 0.3) cur = k; return cur; }
+function view(t) {
+  const sk = sceneAt(t), i = order.indexOf(sk), prev = CAM[order[Math.max(0, i - 1)]], cur = CAM[sk];
+  const dur = sk === 's4' ? 3.2 : 1.6;
+  const k = i === 0 ? 1 : ease((t - scenes[sk].start + .3) / dur);
+  const drift = 1 + .025 * Math.sin(t * .2);
+  const zoom = Math.exp(lerp(Math.log(prev[2]), Math.log(cur[2]), k)) * drift, cx = lerp(prev[0], cur[0], k), cy = lerp(prev[1], cur[1], k);
+  const sh = sat.height / zoom, sw = sh * 9 / 16;
+  return { sx: cx * sat.width - sw / 2, sy: cy * sat.height - sh / 2, sw, sh };
+}
+const proj = (v, p) => [(p[0] * sat.width - v.sx) / v.sw * W, (p[1] * sat.height - v.sy) / v.sh * H];
+function shape(v, rings, fill, stroke, a, lw = 6, prog = 1) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha = a; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  for (const r of rings) { r.forEach((p, i) => { const [x, y] = proj(v, p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); }
+  if (fill) { ctx.fillStyle = fill; ctx.fill('evenodd'); }
+  ctx.shadowColor = stroke; ctx.shadowBlur = 18; ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); ctx.restore();
+}
+function tracePath(v, rings, col, prog, a) {   // ลากเส้นชายฝั่งตามความคืบหน้า
+  const segs = []; let tot = 0;
+  for (const r of rings) for (let i = 1; i < r.length; i++) { const d = Math.hypot(r[i][0] - r[i-1][0], r[i][1] - r[i-1][1]); segs.push([r[i-1], r[i], d]); tot += d; }
+  let lim = tot * prog; ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = col; ctx.lineWidth = 9; ctx.lineCap = 'round'; ctx.shadowColor = col; ctx.shadowBlur = 22; ctx.beginPath();
+  for (const [p, q, d] of segs) { if (lim <= 0) break; const k = Math.min(1, lim / d); const [x0, y0] = proj(v, p), [x1, y1] = proj(v, [lerp(p[0], q[0], k), lerp(p[1], q[1], k)]); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); lim -= d; }
+  ctx.stroke(); ctx.restore();
+}
+function label(x, y, s, col, a, size = 64) {
+  if (a <= 0) return; const sz = fitSize(s, size, 700); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(s).width;
+  x = clamp(x, tw / 2 + 50, W - tw / 2 - 50);
+  pill(x - tw / 2 - 28, y - sz / 2 - 18, tw + 56, sz + 36, col, 30, a * .92); txt(s, x, y + 2, sz, '#fff', { a, stroke: 0 });
+}
+function dot(x, y, col, a, t) {
+  if (a <= 0) return; ctx.save(); ctx.globalAlpha = a;
+  const ph = (t * .9) % 1; ctx.strokeStyle = col; ctx.lineWidth = 5; ctx.globalAlpha = a * (1 - ph); ctx.beginPath(); ctx.arc(x, y, 18 + ph * 60, 0, 7); ctx.stroke();
+  ctx.globalAlpha = a; ctx.fillStyle = col; ctx.strokeStyle = '#fff'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(x, y, 18, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+}
+function bar(x, y, w, h, frac, col, a) { pill(x, y, w, h, 'rgba(255,255,255,.12)', h / 2, a); pill(x, y, Math.max(h, w * frac), h, col, h / 2, a); }
+function panel(y, h, a = 1) { pill(50, y, 980, h, 'rgba(10,18,32,.86)', 50, a); }
+function measure(x0, y0, x1, y1, col, prog, a, lab) {
+  if (a <= 0) return; const xe = lerp(x0, x1, prog), ye = lerp(y0, y1, prog), ang = Math.atan2(y1 - y0, x1 - x0);
+  ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = col; ctx.lineWidth = 10; ctx.lineCap = 'round'; ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 10;
+  ctx.setLineDash([2, 22]); ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(xe, ye); ctx.stroke(); ctx.setLineDash([]);
+  for (const [x, y, on] of [[x0, y0, 1], [xe, ye, prog > .02]]) if (on) { ctx.beginPath(); ctx.moveTo(x - Math.sin(ang) * 24, y + Math.cos(ang) * 24); ctx.lineTo(x + Math.sin(ang) * 24, y - Math.cos(ang) * 24); ctx.stroke(); }
+  ctx.restore();
+}
+function mountain(cx, base, hPx, wPx, col, snow, a) {
+  ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(cx - wPx / 2, base);
+  ctx.lineTo(cx - wPx * .12, base - hPx * .97); ctx.lineTo(cx, base - hPx); ctx.lineTo(cx + wPx * .12, base - hPx * .97); ctx.lineTo(cx + wPx / 2, base); ctx.closePath(); ctx.fill();
+  if (snow) { ctx.fillStyle = '#f4f8ff'; ctx.beginPath(); ctx.moveTo(cx - wPx * .12, base - hPx * .97); ctx.lineTo(cx, base - hPx); ctx.lineTo(cx + wPx * .12, base - hPx * .97);
+    ctx.lineTo(cx + wPx * .2, base - hPx * .78); ctx.lineTo(cx + wPx * .07, base - hPx * .84); ctx.lineTo(cx, base - hPx * .76); ctx.lineTo(cx - wPx * .08, base - hPx * .84); ctx.lineTo(cx - wPx * .2, base - hPx * .78); ctx.closePath(); ctx.fill(); }
+  ctx.restore();
+}
+function flagTH(x, y, w, h) { [['#a51931', 1], ['#f4f5f8', 1], ['#2d2a4a', 2], ['#f4f5f8', 1], ['#a51931', 1]].reduce((yy, [c, n]) => { ctx.fillStyle = c; ctx.fillRect(x, yy, w, h * n / 6); return yy + h * n / 6; }, y); }
+function flagJP(x, y, w, h) { ctx.fillStyle = '#fff'; ctx.fillRect(x, y, w, h); ctx.fillStyle = '#bc002d'; ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, h * .3, 0, 7); ctx.fill(); }
+// สี่เหลี่ยมขนาดจริง 500x500 กม. ที่ละติจูดหนึ่ง -> uv
+function squareUV(lon, lat, km) {
+  const n = 64, X0 = 46, Y0 = 22, NX = 14, NY = 12, merc = la => (1 - Math.asinh(Math.tan(la * Math.PI / 180)) / Math.PI) / 2 * n;
+  const dlat = km / 111.2, dlon = km / (111.32 * Math.cos(lat * Math.PI / 180));
+  const u = lo => ((lo + 180) / 360 * n - X0) / NX, w = la => (merc(la) - Y0) / NY;
+  return [u(lon - dlon / 2), w(lat + dlat / 2), u(lon + dlon / 2), w(lat - dlat / 2)];
+}
+function countUp(n, k) { return Math.round(n * ease(k)).toLocaleString('en-US'); }
+
+function drawFrame(t) {
+  const sk = sceneAt(t), s = scenes[sk], idx = order.indexOf(sk);
+  const segEnd = idx < order.length - 1 ? scenes[order[idx + 1]].start : TL.total;
+  const k = clamp((t - s.start) / Math.max(.5, segEnd - s.start)), lt = t - s.start;
+  const v = view(t);
+  ctx.fillStyle = '#07101f'; ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(sat, 0, 0, sat.width, sat.height, -v.sx / v.sw * W, -v.sy / v.sh * H, sat.width / v.sw * W, sat.height / v.sh * H);
+  ctx.fillStyle = 'rgba(10,20,40,.22)'; ctx.fillRect(0, 0, W, H);
+
+  // ประเทศ
+  const moved = sk === 's4' ? ease((lt - .4) / 2.6) : ['s5', 's6'].includes(sk) ? 1 : 0;
+  const thA = sk === 's7' || sk === 's8' ? .5 : 1;
+  shape(v, D.TH, 'rgba(63,169,245,.33)', TH_C, thA);
+  if (moved > 0) {
+    const rings = D.JP.map((r, i) => r.map((p, j) => [lerp(p[0], D.JP_ON_TH[i][j][0], moved), lerp(p[1], D.JP_ON_TH[i][j][1], moved)]));
+    shape(v, D.JP, 'rgba(255,77,94,.12)', 'rgba(255,77,94,.5)', .6, 3);
+    shape(v, rings, 'rgba(255,77,94,.38)', JP_C, 1);
+  } else shape(v, D.JP, 'rgba(255,77,94,.33)', JP_C, 1);
+
+  if (sk === 's1') {
+    const [tx, ty] = proj(v, [.29, .64]), [jx, jy] = proj(v, [.74, .3]);
+    label(tx - 230, ty, 'ไทย', TH_C, ease(lt * 3)); label(jx + 60, jy + 330, 'ญี่ปุ่น', JP_C, ease(lt * 3 - .3));
+    panel(190, 330); txt('ไทย', 290, 345, 150, TH_C); txt('VS', W / 2, 345, 110, YEL); txt('ญี่ปุ่น', 790, 345, 150, JP_C);
+    txt('ใครใหญ่กว่า?', W / 2, 470, 64, '#fff', { w: 600, stroke: 0 });
+  }
+  if (sk === 's2') {
+    const [tx, ty] = proj(v, [.29, .64]), [jx, jy] = proj(v, [.74, .3]);
+    label(tx - 230, ty, 'ไทย', TH_C, 1); label(jx + 60, jy + 330, 'ญี่ปุ่น', JP_C, 1);
+    panel(190, 230, ease(lt * 3)); txt('บนแผนที่ ดูพอๆ กัน?', W / 2, 305, 84, YEL, { a: ease(lt * 3) });
+  }
+  if (sk === 's3') {
+    // สี่เหลี่ยมขนาดเท่ากันจริง 600 กม. ที่ละติจูดต่างกัน
+    [[112, 12, TH_C, 0], [124, 28, '#ffb347', .2], [134, 42, JP_C, .4]].forEach(([lo, la, c, d]) => {
+      const a = ease((k - d) * 4), q = squareUV(lo, la, 800), [x0, y0] = proj(v, [q[0], q[1]]), [x1, y1] = proj(v, [q[2], q[3]]);
+      ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = c + '55'; ctx.strokeStyle = c; ctx.lineWidth = 6; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.restore();
+      txt(`${la}°N`, (x0 + x1) / 2, (y0 + y1) / 2, 44, '#fff', { a });
+    });
+    panel(190, 300); txt('สี่เหลี่ยมขนาดจริงเท่ากัน', W / 2, 280, 70, '#fff'); txt('800 × 800 กม.', W / 2, 400, 90, YEL);
+    txt('ยิ่งไกลเส้นศูนย์สูตร ยิ่งดูใหญ่', W / 2, 1290, 58, '#fff', { a: ease((k - .55) * 4) });
+  }
+  if (sk === 's4') {
+    panel(190, 250); txt('ยกญี่ปุ่นมาวางทับไทย', W / 2, 270, 76, '#fff'); txt('ขนาดจริง', W / 2, 370, 70, YEL);
+  }
+  if (sk === 's5') {
+    panel(170, 560, ease(lt * 3)); const a = ease(lt * 3);
+    txt('พื้นที่ (ตร.กม.)', W / 2, 240, 58, '#dbe4f0', { a, w: 600, stroke: 0 });
+    txt('ไทย', 110, 340, 64, TH_C, { a, align: 'left' }); txt(countUp(513120, (lt - .3) / 2), 970, 340, 72, '#fff', { a, align: 'right' });
+    bar(110, 395, 860, 46, ease((lt - .3) / 2), TH_C, a);
+    txt('ญี่ปุ่น', 110, 510, 64, JP_C, { a: ease(lt * 3 - 1), align: 'left' }); txt(countUp(377915, (lt - 1.8) / 2), 970, 510, 72, '#fff', { a: ease(lt * 3 - 1), align: 'right' });
+    bar(110, 565, 860, 46, ease((lt - 1.8) / 2) * 377915 / 513120, JP_C, ease(lt * 3 - 1));
+    txt('ไทยใหญ่กว่า ราว 1 ใน 3', W / 2, 680, 66, YEL, { a: ease((lt - 5.5) * 2) });
+  }
+  if (sk === 's6') {
+    const [nx, ny] = proj(v, D.th_n), [sx, sy] = proj(v, D.th_s), [ax, ay] = proj(v, D.jpA), [bx, by] = proj(v, D.jpB);
+    measure(ax, ay, bx, by, '#ffd1d6', ease((lt - .2) / 1.6), 1);
+    measure(nx - 70, ny, sx - 70, sy, '#cfe8ff', ease((lt - 3.2) / 1.4), ease((lt - 3) * 3));
+    label((ax + bx) / 2 + 160, (ay + by) / 2 - 40, 'ญี่ปุ่น ~3,000 กม.', JP_C, ease((lt - 1.4) * 3), 56);
+    label(nx - 70, ny - 70, 'ไทย ~1,650 กม.', TH_C, ease((lt - 4.2) * 3), 56);
+    panel(190, 230); txt('ญี่ปุ่นยาวกว่า', W / 2, 305, 96, YEL);
+  }
+  if (sk === 's7') {
+    const all = D.JP.map(r => r.reduce((a, p) => [a[0] + p[0] / r.length, a[1] + p[1] / r.length], [0, 0]));
+    all.forEach((c, i) => { const [x, y] = proj(v, c); dot(x, y, YEL, ease((lt - i * .06) * 3) * .9, t + i * .13); });
+    panel(190, 330); txt('เป็นเกาะทั้งประเทศ', W / 2, 270, 70, '#fff'); txt(countUp(14125, (lt - .4) / 3), W / 2, 400, 130, YEL); txt('เกาะ', W / 2, 475, 50, '#dbe4f0', { w: 600, stroke: 0 });
+  }
+  if (sk === 's8') {
+    tracePath(v, D.JP, YEL, ease(lt / 5), 1);
+    panel(170, 520); const a = 1;
+    txt('ความยาวชายฝั่ง (กม.)', W / 2, 240, 58, '#dbe4f0', { w: 600, stroke: 0 });
+    txt('ญี่ปุ่น', 110, 340, 64, JP_C, { align: 'left' }); txt(countUp(29751, lt / 2.5), 970, 340, 72, '#fff', { align: 'right' }); bar(110, 395, 860, 46, ease(lt / 2.5), JP_C, a);
+    txt('ไทย', 110, 500, 64, TH_C, { align: 'left', a: ease((lt - 2.5) * 3) }); txt(countUp(3219, (lt - 2.5) / 1.5), 970, 500, 72, '#fff', { align: 'right', a: ease((lt - 2.5) * 3) });
+    bar(110, 555, 860, 46, ease((lt - 2.5) / 1.5) * 3219 / 29751, TH_C, ease((lt - 2.5) * 3));
+    txt('ยาวกว่าราว 9 เท่า', W / 2, 640, 64, YEL, { a: ease((lt - 5.5) * 3) });
+  }
+  if (sk === 's9') {
+    const a = ease(lt * 3); ctx.fillStyle = `rgba(8,16,32,${.62 * a})`; ctx.fillRect(0, 0, W, H);
+    const base = 1380, pxm = 780 / 3776;
+    const grid = () => { for (const m of [1000, 2000, 3000]) { const y = base - m * pxm; ctx.save(); ctx.globalAlpha = a * .5; ctx.strokeStyle = '#fff'; ctx.setLineDash([10, 14]); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(60, y); ctx.lineTo(W - 60, y); ctx.stroke(); ctx.restore(); txt(m.toLocaleString('en-US') + ' ม.', W - 60, y - 24, 32, '#cfd8e6', { align: 'right', a: a * .9, w: 600, stroke: 6 }); } };
+    const gf = ease((lt - .3) / 1.8), gi = ease((lt - 3.4) / 1.6);
+    mountain(330, base, 3776 * pxm * gf, 500, '#4a5a78', true, a);
+    mountain(780, base, 2565 * pxm * gi, 440, '#2f6b4f', false, a);
+    grid();
+    txt('ฟูจิ', 330, base + 60, 64, JP_C, { a }); txt(countUp(3776, (lt - .3) / 1.8) + ' ม.', 330, base - 3776 * pxm * gf - 60, 72, '#fff', { a: gf });
+    txt('ดอยอินทนนท์', 780, base + 60, 60, TH_C, { a: ease((lt - 3.2) * 3) }); txt(countUp(2565, (lt - 3.4) / 1.6) + ' ม.', 780, base - 2565 * pxm * gi - 60, 72, '#fff', { a: gi });
+    panel(190, 200); txt('ยอดเขาสูงสุด', W / 2, 290, 90, YEL);
+  }
+  if (sk === 's10') {
+    ctx.fillStyle = 'rgba(10,18,36,.62)'; ctx.fillRect(0, 0, W, H);
+    panel(190, 230); txt('คุณคิดว่าประเทศไหนใหญ่กว่า?', W / 2, 305, 66, '#fff');
+    [[flagTH, 'ไทย', TH_C, 0], [flagJP, 'ญี่ปุ่น', JP_C, .12]].forEach(([fl, name, c, d], i) => {
+      const a = ease((k - d) * 4), y = 480 + i * 470 + 60 * (1 - a);
+      ctx.save(); ctx.globalAlpha = a; pill(90, y, 900, 400, 'rgba(255,255,255,.1)', 44); ctx.strokeStyle = c; ctx.lineWidth = 8; rr(90, y, 900, 400, 44); ctx.stroke();
+      fl(150, y + 110, 270, 180); ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.lineWidth = 3; ctx.strokeRect(150, y + 110, 270, 180); ctx.restore();
+      txt(name, 690, y + 200, 140, c, { a });
+    });
+  }
+
+  // ป้ายช่อง + ซับไตเติล
+  pill(30, 40, 620, 80, 'rgba(10,18,32,.78)', 40); txt('เล่าไม่รู้บ้าง...รู้บ้าง', 60, 82, 46, '#fff', { align: 'left', stroke: 0 });
+  const chunks = s.text.split('|'), len = chunks.reduce((a, c) => a + c.length, 0);
+  const p = clamp((t - s.start) / Math.max(.5, s.end - s.start)); let acc = 0, ci = chunks.length - 1;
+  for (let i = 0; i < chunks.length; i++) { acc += chunks[i].length / len; if (p <= acc) { ci = i; break; } }
+  { const c = chunks[ci], sz = fitSize(c, 84, 980, 56); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(c).width;
+    pill(W / 2 - tw / 2 - 36, 1450, tw + 72, sz + 56, 'rgba(8,14,28,.74)', 40); txt(c, W / 2, 1450 + (sz + 56) / 2 + 2, sz, '#fff'); }
+  const lines = wrap(SRC, 30, 940); const bh = lines.length * 40 + 28, by = 1880 - bh - 30;
+  pill(40, by, 1000, bh, 'rgba(8,14,28,.8)', 26);
+  lines.forEach((l, i) => txt(l, 70, by + 34 + i * 40, 30, '#dbe4f0', { align: 'left', w: 600, stroke: 0 }));
+  txt('ภาพ: Esri World Imagery · แผนที่ Natural Earth', W - 40, 1900, 22, 'rgba(255,255,255,.7)', { align: 'right', w: 600, stroke: 0 });
+}
+
+async function init() {
+  for (const [f, w] of [['Kanit-Bold.ttf', '700'], ['Kanit-SemiBold.ttf', '600']]) { const ff = new FontFace('Kanit', `url(${f})`, { weight: w }); await ff.load(); document.fonts.add(ff); }
+  TL = await (await fetch('/timeline.json')).json();
+  D = await (await fetch('data.json')).json();
+  sat = new Image(); sat.src = 'sat.jpg'; await sat.decode();
+  // ปลายสุดสองด้านของญี่ปุ่นที่ย้ายมาวาง (หาคู่จุดที่ไกลที่สุดบนภาพ ใกล้เคียงระยะจริง)
+  const pts = D.JP_ON_TH.flat().filter((_, i) => i % 3 === 0); let best = 0;
+  for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) { const d = Math.hypot((pts[i][0] - pts[j][0]) * 14 / 12, pts[i][1] - pts[j][1]); if (d > best) { best = d; D.jpA = pts[i]; D.jpB = pts[j]; } }
+  TL.lines.forEach(l => { scenes[l.scene] = l; order.push(l.scene); });
+  window.TOTAL = TL.total;
+  window.renderAt = t => { drawFrame(t); return cv.toDataURL('image/jpeg', 0.92); };
+  window.DBG = () => ({ scene: sceneAt(0) });
+  window.READY = true;
+}
+init();
+</script></body></html>
