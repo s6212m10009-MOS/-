@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="th"><head><meta charset="utf-8"><style>html,body{margin:0;background:#0a1430}canvas{display:block}</style></head>
+<html lang="th"><head><meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block}</style></head>
 <body><canvas id="c" width="1080" height="1920"></canvas>
 <script src="data.js"></script>
 <script>
 // คลิป "ซุ้มถวายดอกไม้จันทน์ กรุงเทพฯ 16 ธ.ค. 2569" — แผนที่ดาวเทียม + รายชื่อ (canvas 2D)
 const W = 1080, H = 1920;
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
-const GOLD = '#e9c46a', GOLD2 = '#b8892b', NAVY = '#0b1a3d', CREAM = '#f6ecd2';
+const GOLD = '#d9d9d9', GOLD2 = '#8c8c8c', NAVY = '#050505', CREAM = '#e6e6e6';
 const SRC = 'ข้อมูล: กรุงเทพมหานคร (เผยแพร่ผ่านฐานเศรษฐกิจ 6–8 ธ.ค. 2569) · สายด่วน กทม. 1555';
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
@@ -16,16 +16,16 @@ let TL, sat, meta, scenes = {}, order = [];
 function txt(s, x, y, size, color = '#fff', o = {}) {
   ctx.save(); ctx.font = `${o.w || 700} ${size}px Kanit`; ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle';
   ctx.globalAlpha = o.a ?? 1; ctx.lineJoin = 'round';
-  if (o.stroke !== 0) { ctx.lineWidth = o.stroke || size * 0.14; ctx.strokeStyle = o.sc || 'rgba(5,10,26,.9)'; ctx.strokeText(s, x, y); }
+  if (o.stroke !== 0) { ctx.lineWidth = o.stroke || size * 0.14; ctx.strokeStyle = o.sc || 'rgba(0,0,0,.9)'; ctx.strokeText(s, x, y); }
   ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
 }
 function fitSize(s, size, maxW, min = 30, w = 700) { ctx.font = `${w} ${size}px Kanit`; while (ctx.measureText(s).width > maxW && size > min) { size -= 2; ctx.font = `${w} ${size}px Kanit`; } return size; }
 function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
 function pill(x, y, w, h, fill, r = 28, a = 1) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = fill; rr(x, y, w, h, r); ctx.fill(); ctx.restore(); }
-function goldGrad(y0, y1) { const g = ctx.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, '#fff1c1'); g.addColorStop(.5, GOLD); g.addColorStop(1, GOLD2); return g; }
+function goldGrad(y0, y1) { const g = ctx.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, '#ffffff'); g.addColorStop(.5, GOLD); g.addColorStop(1, GOLD2); return g; }
 function panel(x, y, w, h, a = 1, r = 40) {
   if (a <= 0) return; ctx.save(); ctx.globalAlpha = a;
-  const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, 'rgba(16,36,82,.94)'); g.addColorStop(1, 'rgba(8,20,50,.94)');
+  const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, 'rgba(34,34,34,.94)'); g.addColorStop(1, 'rgba(8,8,8,.95)');
   ctx.fillStyle = g; rr(x, y, w, h, r); ctx.fill();
   ctx.strokeStyle = goldGrad(y, y + h); ctx.lineWidth = 5; rr(x, y, w, h, r); ctx.stroke();
   ctx.globalAlpha = a * .5; ctx.lineWidth = 2; rr(x + 14, y + 14, w - 28, h - 28, r - 10); ctx.stroke(); ctx.restore();
@@ -44,17 +44,17 @@ function wrap(s, size, maxW, w = 600) {
 function ribbon(x, y, s) {
   ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
   const path = () => { ctx.beginPath(); ctx.moveTo(-30, 62); ctx.lineTo(8, 0); ctx.bezierCurveTo(32, -38, 22, -58, 0, -58); ctx.bezierCurveTo(-22, -58, -32, -38, -8, 0); ctx.lineTo(30, 62); };
-  path(); ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 22; ctx.stroke();
+  path(); ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 22; ctx.stroke();
   path(); ctx.strokeStyle = '#111'; ctx.lineWidth = 16; ctx.stroke(); ctx.restore();
 }
 // ดอกไม้จันทน์ (รูปทรงดอกไม้ 8 กลีบ)
 function flower(x, y, r, a = 1, rot = 0) {
   ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.rotate(rot);
-  for (let i = 0; i < 8; i++) { ctx.rotate(Math.PI / 4); ctx.fillStyle = i % 2 ? '#e9dcc0' : '#fbf4e4'; ctx.beginPath(); ctx.ellipse(0, -r * .55, r * .22, r * .5, 0, 0, 7); ctx.fill(); }
+  for (let i = 0; i < 8; i++) { ctx.rotate(Math.PI / 4); ctx.fillStyle = i % 2 ? '#d0d0d0' : '#ffffff'; ctx.beginPath(); ctx.ellipse(0, -r * .55, r * .22, r * .5, 0, 0, 7); ctx.fill(); }
   ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(0, 0, r * .2, 0, 7); ctx.fill(); ctx.restore();
 }
 function lotus(x, y, s, a = 1) {
-  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(s, s); ctx.fillStyle = goldGrad(-60, 20); ctx.strokeStyle = '#fff6da'; ctx.lineWidth = 2;
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(s, s); ctx.fillStyle = goldGrad(-60, 20); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
   for (const [ang, h] of [[-1.0, 50], [1.0, 50], [-.5, 62], [.5, 62], [0, 70]]) { ctx.save(); ctx.rotate(ang * .6); ctx.beginPath(); ctx.moveTo(0, 10); ctx.bezierCurveTo(-22, -h * .3, -12, -h * .8, 0, -h); ctx.bezierCurveTo(12, -h * .8, 22, -h * .3, 0, 10); ctx.fill(); ctx.stroke(); ctx.restore(); }
   ctx.restore();
 }
@@ -79,14 +79,14 @@ const proj = (v, u, w) => [W / 2 + (u - v.cx) * W * v.z, H * .45 + (w - v.cy) * 
 function drawMap(v, dim) {
   ctx.fillStyle = NAVY; ctx.fillRect(0, 0, W, H);
   const [x0, y0] = proj(v, 0, 0), s = W * v.z;
-  ctx.save(); ctx.filter = 'saturate(.45) brightness(.8)'; ctx.drawImage(sat, x0, y0, s, s); ctx.restore();
-  ctx.fillStyle = `rgba(8,18,46,${dim})`; ctx.fillRect(0, 0, W, H);
-  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(6,14,36,.75)'); g.addColorStop(.22, 'rgba(6,14,36,0)'); g.addColorStop(.7, 'rgba(6,14,36,0)'); g.addColorStop(1, 'rgba(6,14,36,.85)');
+  ctx.save(); ctx.filter = 'grayscale(1) brightness(.75) contrast(1.05)'; ctx.drawImage(sat, x0, y0, s, s); ctx.restore();
+  ctx.fillStyle = `rgba(0,0,0,${dim})`; ctx.fillRect(0, 0, W, H);
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(0,0,0,.75)'); g.addColorStop(.22, 'rgba(0,0,0,0)'); g.addColorStop(.7, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.85)');
   ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
 }
 function dot(x, y, r, a, t, ph = 0) {
   if (a <= 0) return; ctx.save(); ctx.globalAlpha = a;
-  const p = ((t * .6 + ph) % 1); ctx.strokeStyle = `rgba(233,196,106,${(1 - p) * .8})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, r + p * r * 2.2, 0, 7); ctx.stroke();
+  const p = ((t * .6 + ph) % 1); ctx.strokeStyle = `rgba(230,230,230,${(1 - p) * .8})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, r + p * r * 2.2, 0, 7); ctx.stroke();
   ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 10; ctx.fillStyle = GOLD; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
 }
@@ -94,7 +94,7 @@ function label(x, y, s, a, off) {
   if (a <= 0) return; const sz = fitSize(s, 46, 600); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(s).width;
   const lx = clamp(x + off[0], tw / 2 + 50, W - tw / 2 - 50), ly = y + off[1];
   ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = GOLD; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(lx, ly); ctx.stroke(); ctx.restore();
-  pill(lx - tw / 2 - 24, ly - sz / 2 - 16, tw + 48, sz + 32, 'rgba(10,22,54,.92)', 24, a);
+  pill(lx - tw / 2 - 24, ly - sz / 2 - 16, tw + 48, sz + 32, 'rgba(12,12,12,.92)', 24, a);
   ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = GOLD; ctx.lineWidth = 3; rr(lx - tw / 2 - 24, ly - sz / 2 - 16, tw + 48, sz + 32, 24); ctx.stroke(); ctx.restore();
   txt(s, lx, ly + 2, sz, '#fff', { a, stroke: 0 });
 }
@@ -210,7 +210,7 @@ function drawFrame(t) {
   }
 
   // ป้ายช่อง + ริบบิ้น
-  pill(30, 40, 560, 76, 'rgba(8,16,40,.85)', 38); txt('เล่าไม่รู้บ้าง...รู้บ้าง', 60, 79, 42, '#fff', { align: 'left', stroke: 0 });
+  pill(30, 40, 560, 76, 'rgba(10,10,10,.85)', 38); txt('เล่าไม่รู้บ้าง...รู้บ้าง', 60, 79, 42, '#fff', { align: 'left', stroke: 0 });
   ribbon(1010, 85, .75);
   // ซับไตเติล (เฉพาะฉากแผนที่)
   if (['s3', 's4', 's5', 's6', 's7'].includes(sk)) {
@@ -218,13 +218,13 @@ function drawFrame(t) {
     const p = clamp((t - s.start) / Math.max(.5, s.end - s.start)); let acc = 0, ci = chunks.length - 1;
     for (let i = 0; i < chunks.length; i++) { acc += chunks[i].length / len; if (p <= acc) { ci = i; break; } }
     const c = chunks[ci], sz = fitSize(c, 72, 960, 44); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(c).width;
-    pill(W / 2 - tw / 2 - 36, 1530, tw + 72, sz + 50, 'rgba(8,16,40,.85)', 36); txt(c, W / 2, 1530 + (sz + 50) / 2 + 2, sz, '#fff', { stroke: 0 });
+    pill(W / 2 - tw / 2 - 36, 1530, tw + 72, sz + 50, 'rgba(10,10,10,.85)', 36); txt(c, W / 2, 1530 + (sz + 50) / 2 + 2, sz, '#fff', { stroke: 0 });
   }
   // แหล่งข้อมูล
   const notes = [SRC]; if (['s3', 's4', 's5', 's6', 's7'].includes(sk)) notes.push('ตำแหน่งหมุดโดยประมาณ · ภาพ: Esri World Imagery');
   const lines = notes.flatMap(n => wrap(n, 26, 960)); const bh = lines.length * 34 + 22, by = 1900 - bh - 14;
-  pill(40, by, 1000, bh, 'rgba(6,12,32,.85)', 22);
-  lines.forEach((l, i) => txt(l, 64, by + 28 + i * 34, 26, '#cfd6e6', { align: 'left', w: 600, stroke: 0 }));
+  pill(40, by, 1000, bh, 'rgba(8,8,8,.85)', 22);
+  lines.forEach((l, i) => txt(l, 64, by + 28 + i * 34, 26, '#bdbdbd', { align: 'left', w: 600, stroke: 0 }));
 }
 
 async function init() {
