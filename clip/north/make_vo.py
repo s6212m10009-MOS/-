@@ -46,8 +46,16 @@ for i, l in enumerate(lines):
     args += ["-i", f"audio/l{i:02d}.mp3"]; ms = int(l["start"] * 1000)
     filt.append(f"[{i+1}:a]aresample=44100,pan=stereo|c0=c0|c1=c0,adelay={ms}|{ms},volume=1.5[v{i}]"); lab.append(f"[v{i}]")
 filt.append(f"{''.join(lab)}amix=inputs={len(lab)}:normalize=0,apad[vo]")
-filt.append("[vo]asplit[vo1][vo2];[0:a][vo2]sidechaincompress=threshold=0.04:ratio=5:release=350[sfx]")
-filt.append("[sfx][vo1]amix=inputs=2:normalize=0,alimiter=limit=0.9[out]")
+# เพลงประกอบ (ElevenLabs Music, audio/music_raw.mp3) รวมกับ SFX แล้วหลบเสียงพากย์ด้วย sidechain
+MUSIC = "audio/music_raw.mp3"; MVOL = 0.32
+if os.path.exists(MUSIC):
+    args += ["-i", MUSIC]; m = len(lines) + 1
+    filt.append(f"[{m}:a]aresample=44100,atrim=0:{total},asetpts=N/SR/TB,volume={MVOL},afade=t=in:d=0.6,afade=t=out:st={total-2.2}:d=2.2[mus]")
+    filt.append("[0:a][mus]amix=inputs=2:normalize=0[bed]")
+else:
+    filt.append("[0:a]anull[bed]")
+filt.append("[vo]asplit[vo1][vo2];[bed][vo2]sidechaincompress=threshold=0.04:ratio=5:attack=20:release=400[bedd]")
+filt.append("[bedd][vo1]amix=inputs=2:normalize=0,alimiter=limit=0.9:level=disabled[out]")
 args += ["-filter_complex", ";".join(filt), "-map", "[out]", "-t", str(total), "audio/mix.wav"]
 subprocess.run(args, check=True)
 print("ok total", total, "วิ -> audio/mix.wav")

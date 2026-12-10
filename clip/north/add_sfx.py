@@ -14,7 +14,7 @@ f = (f"[0:a]aresample=44100,atrim=0:{T},asetpts=N/SR/TB,volume='{vol}':eval=fram
      f"afade=t=in:st=0:d=0.4,afade=t=out:st={T-1.5}:d=1.5[wind];"
      f"[1:a]aresample=44100,volume=0.8[g1];"
      f"[2:a]aresample=44100,volume=0.6,adelay={int((s4 - 0.3) * 1000)}:all=1[g2];"
-     f"[wind][g1][g2]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.9[out]")
+     f"[wind][g1][g2]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.9:level=disabled[out]")
 os.makedirs("audio", exist_ok=True)
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", "audio/sfx/dust_wind.mp3",
                 "-i", "audio/sfx/dust_gust.mp3", "-i", "audio/sfx/dust_gust.mp3",
