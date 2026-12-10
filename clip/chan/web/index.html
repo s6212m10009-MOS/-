@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><style>html,body{margin:0;background:#0a1430}canvas{display:block}</style></head>
+<body><canvas id="c" width="1080" height="1920"></canvas>
+<script src="data.js"></script>
+<script>
+// คลิป "ซุ้มถวายดอกไม้จันทน์ กรุงเทพฯ 16 ธ.ค. 2569" — แผนที่ดาวเทียม + รายชื่อ (canvas 2D)
+const W = 1080, H = 1920;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const GOLD = '#e9c46a', GOLD2 = '#b8892b', NAVY = '#0b1a3d', CREAM = '#f6ecd2';
+const SRC = 'ข้อมูล: กรุงเทพมหานคร (เผยแพร่ผ่านฐานเศรษฐกิจ 6–8 ธ.ค. 2569) · สายด่วน กทม. 1555';
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+let TL, sat, meta, scenes = {}, order = [];
+
+function txt(s, x, y, size, color = '#fff', o = {}) {
+  ctx.save(); ctx.font = `${o.w || 700} ${size}px Kanit`; ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle';
+  ctx.globalAlpha = o.a ?? 1; ctx.lineJoin = 'round';
+  if (o.stroke !== 0) { ctx.lineWidth = o.stroke || size * 0.14; ctx.strokeStyle = o.sc || 'rgba(5,10,26,.9)'; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
+}
+function fitSize(s, size, maxW, min = 30, w = 700) { ctx.font = `${w} ${size}px Kanit`; while (ctx.measureText(s).width > maxW && size > min) { size -= 2; ctx.font = `${w} ${size}px Kanit`; } return size; }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function pill(x, y, w, h, fill, r = 28, a = 1) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = fill; rr(x, y, w, h, r); ctx.fill(); ctx.restore(); }
+function goldGrad(y0, y1) { const g = ctx.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, '#fff1c1'); g.addColorStop(.5, GOLD); g.addColorStop(1, GOLD2); return g; }
+function panel(x, y, w, h, a = 1, r = 40) {
+  if (a <= 0) return; ctx.save(); ctx.globalAlpha = a;
+  const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, 'rgba(16,36,82,.94)'); g.addColorStop(1, 'rgba(8,20,50,.94)');
+  ctx.fillStyle = g; rr(x, y, w, h, r); ctx.fill();
+  ctx.strokeStyle = goldGrad(y, y + h); ctx.lineWidth = 5; rr(x, y, w, h, r); ctx.stroke();
+  ctx.globalAlpha = a * .5; ctx.lineWidth = 2; rr(x + 14, y + 14, w - 28, h - 28, r - 10); ctx.stroke(); ctx.restore();
+}
+function divider(y, a = 1, w = 700) {
+  ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = GOLD; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(W / 2 - w / 2, y); ctx.lineTo(W / 2 - 30, y); ctx.moveTo(W / 2 + 30, y); ctx.lineTo(W / 2 + w / 2, y); ctx.stroke();
+  ctx.fillStyle = GOLD; ctx.translate(W / 2, y); ctx.rotate(Math.PI / 4); ctx.fillRect(-11, -11, 22, 22); ctx.restore();
+}
+function wrap(s, size, maxW, w = 600) {
+  ctx.font = `${w} ${size}px Kanit`; const out = []; let line = '';
+  for (const p of s.split(' ')) { const t = line ? line + ' ' + p : p; if (ctx.measureText(t).width > maxW && line) { out.push(line); line = p; } else line = t; }
+  out.push(line); return out;
+}
+// ริบบิ้นไว้ทุกข์ มุมขวาบน
+function ribbon(x, y, s) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+  const path = () => { ctx.beginPath(); ctx.moveTo(-30, 62); ctx.lineTo(8, 0); ctx.bezierCurveTo(32, -38, 22, -58, 0, -58); ctx.bezierCurveTo(-22, -58, -32, -38, -8, 0); ctx.lineTo(30, 62); };
+  path(); ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 22; ctx.stroke();
+  path(); ctx.strokeStyle = '#111'; ctx.lineWidth = 16; ctx.stroke(); ctx.restore();
+}
+// ดอกไม้จันทน์ (รูปทรงดอกไม้ 8 กลีบ)
+function flower(x, y, r, a = 1, rot = 0) {
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.rotate(rot);
+  for (let i = 0; i < 8; i++) { ctx.rotate(Math.PI / 4); ctx.fillStyle = i % 2 ? '#e9dcc0' : '#fbf4e4'; ctx.beginPath(); ctx.ellipse(0, -r * .55, r * .22, r * .5, 0, 0, 7); ctx.fill(); }
+  ctx.fillStyle = GOLD; ctx.beginPath(); ctx.arc(0, 0, r * .2, 0, 7); ctx.fill(); ctx.restore();
+}
+function lotus(x, y, s, a = 1) {
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(s, s); ctx.fillStyle = goldGrad(-60, 20); ctx.strokeStyle = '#fff6da'; ctx.lineWidth = 2;
+  for (const [ang, h] of [[-1.0, 50], [1.0, 50], [-.5, 62], [.5, 62], [0, 70]]) { ctx.save(); ctx.rotate(ang * .6); ctx.beginPath(); ctx.moveTo(0, 10); ctx.bezierCurveTo(-22, -h * .3, -12, -h * .8, 0, -h); ctx.bezierCurveTo(12, -h * .8, 22, -h * .3, 0, 10); ctx.fill(); ctx.stroke(); ctx.restore(); }
+  ctx.restore();
+}
+
+// ---------- แผนที่: พิกัด -> ตำแหน่งบนภาพ (0..1) ----------
+function uv(lat, lon) {
+  const n = 2 ** meta.z, x = (lon + 180) / 360 * n, y = (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n;
+  return [(x - meta.x0) / meta.N, (y - meta.y0) / meta.N];
+}
+// กล้อง [lat, lon, zoom] — zoom 1 = ภาพทั้งผืนกว้างเท่าจอ
+const C = { all: [13.76, 100.60, 1.25], old: [13.757, 100.502, 9], mid: [13.77, 100.53, 3.6], out: [13.77, 100.60, 1.45] };
+const CAM = { s1: C.all, s2: C.all, s3: C.all, s4: C.old, s5: C.mid, s6: C.out, m: C.out, s7: C.all, l: C.all, s8: C.all, s9: C.all };
+function sceneAt(t) { let cur = order[0]; for (const k of order) if (t >= scenes[k].start - 0.35) cur = k; return cur; }
+function view(t) {
+  const sk = sceneAt(t), i = order.indexOf(sk), A = CAM[order[Math.max(0, i - 1)]], B = CAM[sk];
+  const k = i === 0 ? 1 : ease((t - scenes[sk].start + .35) / 1.8);
+  const [ua, va] = uv(A[0], A[1]), [ub, vb] = uv(B[0], B[1]);
+  const z = Math.exp(lerp(Math.log(A[2]), Math.log(B[2]), k)) * (1 + .025 * Math.sin(t * .2));
+  return { cx: lerp(ua, ub, k), cy: lerp(va, vb, k), z };
+}
+const proj = (v, u, w) => [W / 2 + (u - v.cx) * W * v.z, H * .45 + (w - v.cy) * W * v.z];
+function drawMap(v, dim) {
+  ctx.fillStyle = NAVY; ctx.fillRect(0, 0, W, H);
+  const [x0, y0] = proj(v, 0, 0), s = W * v.z;
+  ctx.save(); ctx.filter = 'saturate(.45) brightness(.8)'; ctx.drawImage(sat, x0, y0, s, s); ctx.restore();
+  ctx.fillStyle = `rgba(8,18,46,${dim})`; ctx.fillRect(0, 0, W, H);
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(6,14,36,.75)'); g.addColorStop(.22, 'rgba(6,14,36,0)'); g.addColorStop(.7, 'rgba(6,14,36,0)'); g.addColorStop(1, 'rgba(6,14,36,.85)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function dot(x, y, r, a, t, ph = 0) {
+  if (a <= 0) return; ctx.save(); ctx.globalAlpha = a;
+  const p = ((t * .6 + ph) % 1); ctx.strokeStyle = `rgba(233,196,106,${(1 - p) * .8})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, r + p * r * 2.2, 0, 7); ctx.stroke();
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 10; ctx.fillStyle = GOLD; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+}
+function label(x, y, s, a, off) {
+  if (a <= 0) return; const sz = fitSize(s, 46, 600); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(s).width;
+  const lx = clamp(x + off[0], tw / 2 + 50, W - tw / 2 - 50), ly = y + off[1];
+  ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = GOLD; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(lx, ly); ctx.stroke(); ctx.restore();
+  pill(lx - tw / 2 - 24, ly - sz / 2 - 16, tw + 48, sz + 32, 'rgba(10,22,54,.92)', 24, a);
+  ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = GOLD; ctx.lineWidth = 3; rr(lx - tw / 2 - 24, ly - sz / 2 - 16, tw + 48, sz + 32, 24); ctx.stroke(); ctx.restore();
+  txt(s, lx, ly + 2, sz, '#fff', { a, stroke: 0 });
+}
+const HL = { s4: [[0, [-120, 170]], [2, [-60, -150]], [4, [230, -60]]], s5: [[8, [0, 90]], [10, [0, -80]], [27, [0, -80]]],
+  s6: [[14, [0, -80]], [17, [60, 180]], [24, [0, -80]], [30, [-40, 260]]] };
+
+function header(a = 1) {
+  panel(60, 150, 960, 250, a);
+  txt('ซุ้มถวายดอกไม้จันทน์', W / 2, 235, 84, goldGrad(190, 280), { a });
+  txt('กรุงเทพมหานคร · 16 ธ.ค. 2569', W / 2, 335, 54, CREAM, { a, w: 600, stroke: 0 });
+}
+
+function drawFrame(t) {
+  const sk = sceneAt(t), s = scenes[sk], idx = order.indexOf(sk);
+  const segEnd = idx < order.length - 1 ? scenes[order[idx + 1]].start : TL.total;
+  const k = clamp((t - s.start) / Math.max(.5, segEnd - s.start)), ka = t - s.start;
+  const v = view(t);
+  const dim = { s1: .55, s2: .62, m: .8, l: .8, s8: .6, s9: .6 }[sk] ?? .28;
+  drawMap(v, dim);
+  const pins = MED.map(m => proj(v, ...uv(m[2], m[3])));
+
+  if (['s3', 's4', 's5', 's6', 's7'].includes(sk)) {
+    const r = { s4: 13, s5: 12 }[sk] || 10;
+    pins.forEach(([x, y], i) => dot(x, y, r, sk === 's3' ? ease((ka - i * .07) * 3) : 1, t, i * .13));
+    (HL[sk] || []).forEach(([i, off], j) => label(...pins[i], MED[i][0], ease((ka - .4 - j * .9) * 3), off));
+  }
+  if (sk === 's1') {
+    const a = ease(ka * 1.5);
+    for (let i = 0; i < 14; i++) { const ph = (t * .05 + i / 14) % 1; flower(80 + (i * 173) % 920, H * 1.05 - ph * H * 1.1, 30 + (i % 3) * 10, .55 * Math.sin(ph * Math.PI) * a, t * .3 + i); }
+    panel(60, 420, 960, 900, a);
+    txt('สถานที่จัดตั้ง', W / 2, 530, 70, CREAM, { a, w: 600, stroke: 0 });
+    txt('ซุ้มถวาย', W / 2, 680, 150, goldGrad(600, 760), { a });
+    txt('ดอกไม้จันทน์', W / 2, 850, 150, goldGrad(770, 930), { a });
+    pill(220, 960, 640, 120, goldGrad(960, 1080), 60, a); txt('กรุงเทพมหานคร', W / 2, 1022, 76, NAVY, { a, stroke: 0 });
+    divider(1150, a, 600);
+    txt('วันที่ 16 ธันวาคม 2569', W / 2, 1230, 66, '#fff', { a, stroke: 0 });
+  }
+  if (sk === 's2') {
+    const a = ease(ka * 1.5);
+    panel(50, 380, 980, 980, a);
+    flower(W / 2, 500, 60, a, t * .2);
+    txt('สำหรับจัดพิธีถวายดอกไม้จันทน์ของประชาชน', W / 2, 620, fitSize('สำหรับจัดพิธีถวายดอกไม้จันทน์ของประชาชน', 46, 880, 30, 600), CREAM, { a, w: 600, stroke: 0 });
+    txt('งานพระราชพิธีถวายพระเพลิงพระบรมศพ', W / 2, 700, fitSize('งานพระราชพิธีถวายพระเพลิงพระบรมศพ', 58, 880), '#fff', { a: ease((ka - .8) * 2), stroke: 0 });
+    divider(780, ease((ka - 1.5) * 2), 760);
+    const L = ['สมเด็จพระนางเจ้าสิริกิติ์', 'พระบรมราชินีนาถ', 'พระบรมราชชนนีพันปีหลวง'];
+    L.forEach((l, i) => txt(l, W / 2, 890 + i * 125, fitSize(l, 92, 900), goldGrad(840 + i * 125, 940 + i * 125), { a: ease((ka - 2.2 - i * 1.6) * 2), stroke: 0 }));
+    divider(1270, ease((ka - 6) * 2), 600);
+  }
+  if (sk === 's3') {
+    const a = ease(ka * 2); header(a);
+    panel(90, 1180, 420, 250, ease((ka - .3) * 2)); panel(570, 1180, 420, 250, ease((ka - .8) * 2));
+    txt(String(Math.round(93 * ease(ka / 2))), 300, 1275, 130, goldGrad(1210, 1340), { a: ease((ka - .3) * 2), stroke: 0 }); txt('ซุ้ม', 300, 1380, 52, CREAM, { a: ease((ka - .3) * 2), stroke: 0, w: 600 });
+    txt(String(Math.round(50 * ease((ka - .5) / 2))), 780, 1275, 130, goldGrad(1210, 1340), { a: ease((ka - .8) * 2), stroke: 0 }); txt('เขต', 780, 1380, 52, CREAM, { a: ease((ka - .8) * 2), stroke: 0, w: 600 });
+  }
+  if (['s4', 's5', 's6'].includes(sk)) {
+    panel(60, 150, 960, 210, 1);
+    txt('ซุ้มขนาดกลาง 31 แห่ง', W / 2, 225, 76, goldGrad(185, 265), { stroke: 0 });
+    txt({ s4: 'เกาะรัตนโกสินทร์ เขตพระนคร', s5: 'ใจกลางเมือง', s6: 'รอบนอก' }[sk], W / 2, 310, 48, CREAM, { w: 600, stroke: 0 });
+  }
+  if (sk === 'm') {
+    const a = ease(ka * 2);
+    panel(30, 140, 1020, 1660, a, 36);
+    txt('ซุ้มขนาดกลาง 31 แห่ง', W / 2, 215, 70, goldGrad(180, 250), { a, stroke: 0 }); divider(275, a, 800);
+    MED.forEach((m, i) => {
+      const y = 318 + i * 47.5, ai = ease((ka - .2 - i * .05) * 3);
+      txt(m[0], 80, y, fitSize(m[0], 36, 620, 24, 600), '#fff', { a: ai, align: 'left', stroke: 0, w: 600 });
+      txt('เขต' + m[1], 1000, y, 34, GOLD, { a: ai, align: 'right', stroke: 0, w: 600 });
+      if (i < 30) { ctx.save(); ctx.globalAlpha = ai * .25; ctx.fillStyle = GOLD; ctx.fillRect(80, y + 23, 920, 1); ctx.restore(); }
+    });
+  }
+  if (sk === 's7') {
+    const a = ease(ka * 2);
+    panel(60, 150, 960, 210, a);
+    txt('ซุ้มทรงดอกบัว', W / 2, 225, 80, goldGrad(185, 265), { a, stroke: 0 }); txt('ตั้งที่วัดในแต่ละเขต', W / 2, 310, 48, CREAM, { a, w: 600, stroke: 0 });
+    panel(240, 1060, 600, 400, ease((ka - .3) * 2));
+    lotus(W / 2, 1180, 1.6, ease((ka - .3) * 2));
+    txt(String(Math.round(62 * ease((ka - .3) / 2))) + ' แห่ง', W / 2, 1340, 110, goldGrad(1290, 1390), { a: ease((ka - .3) * 2), stroke: 0 });
+  }
+  if (sk === 'l') {
+    const page = ka < 7.6 ? 0 : 1, pk = page ? ka - 7.6 : ka, rows = page ? LOTUS.slice(25) : LOTUS.slice(0, 25);
+    const a = ease(ka * 2), out = page ? 1 : 1 - ease((ka - 7.2) * 3);
+    panel(30, 140, 1020, 1660, a, 36);
+    lotus(150, 215, .7, a); lotus(930, 215, .7, a);
+    txt('ซุ้มทรงดอกบัว 62 แห่ง', W / 2, 205, 66, goldGrad(170, 240), { a, stroke: 0 });
+    txt(`หน้า ${page + 1}/2`, W / 2, 262, 34, CREAM, { a, w: 600, stroke: 0 }); divider(300, a, 800);
+    let y = 345;
+    rows.forEach((r, i) => {
+      const ai = ease((pk - .1 - i * .04) * 3) * out, lines = wrap(r[1], 32, 690);
+      txt('เขต' + r[0], 70, y, fitSize('เขต' + r[0], 34, 240, 24), GOLD, { a: ai, align: 'left', stroke: 0 });
+      lines.forEach((l, j) => txt(l, 320, y + j * 40, 32, '#fff', { a: ai, align: 'left', stroke: 0, w: 600 }));
+      y += 40 * lines.length + 16;
+      ctx.save(); ctx.globalAlpha = ai * .25; ctx.fillStyle = GOLD; ctx.fillRect(70, y - 30, 940, 1); ctx.restore();
+    });
+  }
+  if (sk === 's8') {
+    const a = ease(ka * 2); header(a);
+    txt('เปิดให้ประชาชนร่วมถวาย 2 รอบ', W / 2, 560, 62, '#fff', { a });
+    [['รอบเช้า', '09.00 – 16.30 น.'], ['รอบค่ำ', '18.00 – 21.00 น.']].forEach(([h, tm], i) => {
+      const ai = ease((ka - .5 - i * 2.2) * 2.5), y = 660 + i * 420;
+      panel(110, y, 860, 360, ai); txt(h, W / 2, y + 95, 64, CREAM, { a: ai, stroke: 0, w: 600 });
+      txt(tm, W / 2, y + 225, 112, goldGrad(y + 170, y + 280), { a: ai, stroke: 0 });
+    });
+  }
+  if (sk === 's9') {
+    const a = ease(ka * 2); header(a);
+    panel(110, 520, 860, 330, a); ribbon(W / 2, 640, 1.2);
+    txt('แต่งกายชุดสุภาพไว้ทุกข์', W / 2, 780, 66, '#fff', { a, stroke: 0 });
+    const a2 = ease((ka - 2.5) * 2);
+    panel(110, 910, 860, 430, a2); txt('สอบถามจุดใกล้บ้าน', W / 2, 1000, 56, CREAM, { a: a2, stroke: 0, w: 600 });
+    txt('1555', W / 2, 1150, 190, goldGrad(1070, 1230), { a: a2, stroke: 0 }); txt('สายด่วน กทม.', W / 2, 1275, 52, CREAM, { a: a2, stroke: 0, w: 600 });
+    const a3 = ease((ka - 6.2) * 1.2);
+    for (let i = 0; i < 5; i++) flower(260 + i * 140, 1440, 40, a3, t * .2 + i);
+  }
+
+  // ป้ายช่อง + ริบบิ้น
+  pill(30, 40, 560, 76, 'rgba(8,16,40,.85)', 38); txt('เล่าไม่รู้บ้าง...รู้บ้าง', 60, 79, 42, '#fff', { align: 'left', stroke: 0 });
+  ribbon(1010, 85, .75);
+  // ซับไตเติล (เฉพาะฉากแผนที่)
+  if (['s3', 's4', 's5', 's6', 's7'].includes(sk)) {
+    const chunks = s.text.split('|'), len = chunks.reduce((a, c) => a + c.length, 0);
+    const p = clamp((t - s.start) / Math.max(.5, s.end - s.start)); let acc = 0, ci = chunks.length - 1;
+    for (let i = 0; i < chunks.length; i++) { acc += chunks[i].length / len; if (p <= acc) { ci = i; break; } }
+    const c = chunks[ci], sz = fitSize(c, 72, 960, 44); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(c).width;
+    pill(W / 2 - tw / 2 - 36, 1530, tw + 72, sz + 50, 'rgba(8,16,40,.85)', 36); txt(c, W / 2, 1530 + (sz + 50) / 2 + 2, sz, '#fff', { stroke: 0 });
+  }
+  // แหล่งข้อมูล
+  const notes = [SRC]; if (['s3', 's4', 's5', 's6', 's7'].includes(sk)) notes.push('ตำแหน่งหมุดโดยประมาณ · ภาพ: Esri World Imagery');
+  const lines = notes.flatMap(n => wrap(n, 26, 960)); const bh = lines.length * 34 + 22, by = 1900 - bh - 14;
+  pill(40, by, 1000, bh, 'rgba(6,12,32,.85)', 22);
+  lines.forEach((l, i) => txt(l, 64, by + 28 + i * 34, 26, '#cfd6e6', { align: 'left', w: 600, stroke: 0 }));
+}
+
+async function init() {
+  for (const [f, w] of [['Kanit-Bold.ttf', '700'], ['Kanit-SemiBold.ttf', '600']]) { const ff = new FontFace('Kanit', `url(${f})`, { weight: w }); await ff.load(); document.fonts.add(ff); }
+  TL = await (await fetch('/timeline.json')).json(); meta = await (await fetch('meta.json')).json();
+  sat = new Image(); sat.src = 'sat.jpg'; await sat.decode();
+  TL.lines.forEach(l => { scenes[l.scene] = l; order.push(l.scene); });
+  window.TOTAL = TL.total;
+  window.renderAt = t => { drawFrame(t); return cv.toDataURL('image/jpeg', 0.9); };
+  window.READY = true;
+}
+init();
+</script></body></html>
