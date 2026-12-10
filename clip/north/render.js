@@ -22,5 +22,11 @@ fs.mkdirSync(require('path').dirname(OUT), { recursive: true });
     if (i % 60 === 0) console.log(`frame ${i}/${n}`);
   }
   ff.stdin.end(); await new Promise(r => ff.on('close', r)); await b.close();
-  console.log('done', OUT);
+  // ใส่เสียง (พากย์ + SFX) ถ้ามี audio/mix.wav
+  const mix = __dirname + '/audio/mix.wav';
+  if (fs.existsSync(mix)) {
+    const fin = OUT.replace(/\.mp4$/, '_av.mp4');
+    require('child_process').execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', OUT, '-i', mix, '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', fin]);
+    console.log('done', fin);
+  } else console.log('done', OUT);
 })();

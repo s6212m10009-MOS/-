@@ -24,7 +24,9 @@ const SZ = META.S / 10;           // 1 หน่วย = 10 กม.
 const EX = 9;                     // ขยายความสูง 9 เท่า ให้เห็นภูเขาชัด
 const Y = h => Math.max(h, -60) / 10000 * EX;
 const sc = Object.fromEntries(TL.lines.map(l => [l.scene, l]));
-const st = k => sc[k].start, en = k => sc[k].end, T = TL.total;
+const T = TL.total, ORD = TL.lines.map(l => l.scene);
+const st = k => sc[k].start;
+const en = k => { const i = ORD.indexOf(k); return i < ORD.length - 1 ? sc[ORD[i + 1]].start - .45 : T; };   // จบช่วงของฉาก (ก่อนฉากถัดไป)
 
 // พิกัด
 const nT = 2 ** META.z;
@@ -111,7 +113,7 @@ const CM = uvOf(98.985, 18.79), NC = [.34, .32], TH = [.47, .52];
 const C = Object.fromEntries(NORTH.map(p => [p.en, p.c]));
 const K = [
   [0,            CM, 16,  -105, 11],      // s1 มุมต่ำจากดอยสุเทพ มองลงเมืองเชียงใหม่
-  [st('s1') + 4.3, CM, 10.5, -78, 15],     //    ดันกล้องเข้า + หมุนนิด
+  [en('s1'),       CM, 10.5, -78, 15],     //    ดันกล้องเข้า + หมุนนิด
   [st('s2') + 1.6, TH, 150,  -10, 86],    // s2 ถอยสุดขึ้นฟ้า มองลงทั้งประเทศ
   [en('s2') - .2,  NC, 95,  0, 80],      //    เลื่อนขึ้นเหนือ ยังมองลงตรงๆ
   [st('s3') + 2.6, NC, 62,   12, 38],     // s3 เอียงกล้องลง เห็นแนวเขา
@@ -128,17 +130,17 @@ const K = [
   [st('s7') + 2.0, NC, 85, 18, 52],       // s7 กว้างสุด มุมเฉียง
   [T,              NC, 95, 24, 50],
 ];
+// กล้องลื่นต่อเนื่อง: Hermite spline ที่คิดความเร็วตามเวลาจริงของแต่ละคีย์ ไม่หยุดชะงักที่คีย์
+const CH = K.map(k => [k[1][0], k[1][1], Math.log(k[2]), k[3], k[4]]), KT = K.map(k => k[0]);
+const TAN = CH.map((p, i) => p.map((_, c) => (i === 0 || i === K.length - 1) ? 0
+  : (CH[i + 1][c] - CH[i - 1][c]) / (KT[i + 1] - KT[i - 1])));
 function camAt(t) {
-  let i = 0; while (i < K.length - 2 && t > K[i + 1][0]) i++;
-  const k0 = K[Math.max(0, i - 1)], k1 = K[i], k2 = K[i + 1], k3 = K[Math.min(K.length - 1, i + 2)];
-  const u = ease(clamp((t - k1[0]) / (k2[0] - k1[0])));
-  const cr = (p0, p1, p2, p3) => 0.5 * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u);
-  const lin = (a, b) => lerp(a, b, u);
-  return {
-    uv: [lin(k1[1][0], k2[1][0]), lin(k1[1][1], k2[1][1])],
-    dist: Math.exp(lin(Math.log(k1[2]), Math.log(k2[2]))),     // ซูมแบบ log ให้ดูเป็นธรรมชาติ
-    az: cr(k0[3], k1[3], k2[3], k3[3]), el: lin(k1[4], k2[4]),
-  };
+  t = clamp(t, KT[0], KT[KT.length - 1]);
+  let i = 0; while (i < K.length - 2 && t > KT[i + 1]) i++;
+  const h = KT[i + 1] - KT[i], s = clamp((t - KT[i]) / h), s2 = s * s, s3 = s2 * s;
+  const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+  const v = CH[i].map((p0, c) => h00 * p0 + h10 * h * TAN[i][c] + h01 * CH[i + 1][c] + h11 * h * TAN[i + 1][c]);
+  return { uv: [v[0], v[1]], dist: Math.exp(v[2]), az: v[3], el: clamp(v[4], 6, 88) };
 }
 function placeCamera(t) {
   const c = camAt(t), A = c.az * Math.PI / 180, E = c.el * Math.PI / 180, tg = W3(c.uv[0], c.uv[1]);
