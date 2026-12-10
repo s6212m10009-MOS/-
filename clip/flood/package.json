@@ -1,0 +1,6 @@
+{
+  "name": "map_news_clip",
+  "private": true,
+  "type": "commonjs",
+  "dependencies": { "puppeteer-core": "^23.11.1", "three": "^0.170.0" }
+}

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><style>html,body{margin:0;background:#111}canvas{display:block}</style></head>
+<body><canvas id="c" width="1080" height="1920"></canvas>
+<script>
+// คลิป "ฝนแช่ น้ำท่วมลาดกระบัง–สมุทรปราการ" — แผนที่ดาวเทียมฝั่งตะวันออก กทม. (canvas 2D)
+const W = 1080, H = 1920;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const BLUE = '#3fa9f5', YEL = '#ffd60a', GREEN = '#34c759', RED = '#ff3b30';
+const SRC = 'ข้อมูล: กรมอุตุนิยมวิทยา ประกาศอากาศแปรปรวน ฉบับที่ 5 (9 ธ.ค. 2569)';
+const NEWS = 'รายงานน้ำท่วม: ข่าว 10 ธ.ค. 2569';
+// ตำแหน่งบนภาพดาวเทียม (0..1) คำนวณจากพิกัดจริง
+const P = { suv: [0.5778, 0.4337], lkb: [0.6034, 0.3385], bph: [0.4498, 0.6766] };
+
+const R = i => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, k) => a + (b - a) * k;
+let TL, sat, scenes = {}, order = [];
+
+function txt(s, x, y, size, color = '#fff', o = {}) {
+  ctx.save(); ctx.font = `${o.w || 700} ${size}px Kanit`; ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle';
+  ctx.globalAlpha = o.a ?? 1; ctx.lineJoin = 'round';
+  if (o.stroke !== 0) { ctx.lineWidth = o.stroke || size * 0.16; ctx.strokeStyle = o.sc || 'rgba(8,14,28,.95)'; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
+}
+function fitSize(s, size, maxW, min = 48) { ctx.font = `700 ${size}px Kanit`; while (ctx.measureText(s).width > maxW && size > min) { size -= 2; ctx.font = `700 ${size}px Kanit`; } return size; }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function pill(x, y, w, h, fill, r = 28, a = 1) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = fill; rr(x, y, w, h, r); ctx.fill(); ctx.restore(); }
+function wrap(s, size, maxW) {
+  ctx.font = `600 ${size}px Kanit`; const out = []; let line = '';
+  for (const w of s.split(' ')) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; }
+  out.push(line); return out;
+}
+
+// ---------- กล้อง: [cx, cy, zoom] ต่อฉาก เปลี่ยนนุ่มๆ 1.4 วิ ----------
+const CAM = { s1: [.56, .40, 1.35], s2: [.56, .42, 1.25], s3: [.55, .45, 1.15], s4: [.5, .5, 1.0], s5: [.42, .62, 1.0],
+  s6: [P.suv[0], P.suv[1] + .03, 2.4], s7: [P.bph[0], P.bph[1] + .03, 2.4], s8: [.5, .5, 1.1], s9: [.5, .5, 1.1] };
+function sceneAt(t) { let cur = order[0]; for (const k of order) if (t >= scenes[k].start - 0.001) cur = k; return cur; }
+function view(t) {
+  const sk = sceneAt(t), i = order.indexOf(sk), prev = CAM[order[Math.max(0, i - 1)]], cur = CAM[sk];
+  const k = i === 0 ? 1 : ease((t - scenes[sk].start + .3) / 1.4);
+  const drift = 1 + .03 * Math.sin(t * .15);
+  const zoom = Math.exp(lerp(Math.log(prev[2]), Math.log(cur[2]), k)) * drift, cx = lerp(prev[0], cur[0], k), cy = lerp(prev[1], cur[1], k);
+  const sh = sat.height / Math.max(1, zoom), sw = sh * 9 / 16;
+  const sx = clamp(cx * sat.width - sw / 2, 0, sat.width - sw), sy = clamp(cy * sat.height - sh / 2, 0, sat.height - sh);
+  return { sx, sy, sw, sh };
+}
+const proj = (v, u, w) => [(u * sat.width - v.sx) / v.sw * W, (w * sat.height - v.sy) / v.sh * H];
+
+function rain(t, a) {
+  if (a <= 0) return;
+  ctx.save(); ctx.strokeStyle = `rgba(200,230,255,${0.7 * a})`; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.beginPath();
+  for (let i = 0; i < 200; i++) { const x = R(i + 100) * (W + 100), y = (R(i + 300) * H + t * (950 + 300 * R(i))) % (H + 120) - 60; ctx.moveTo(x, y); ctx.lineTo(x - 16, y + 72); }
+  ctx.stroke(); ctx.restore();
+}
+function waterTint(a) { if (a > 0) { ctx.fillStyle = `rgba(30,110,200,${a})`; ctx.fillRect(0, 0, W, H); } }
+function arrow(x0, y0, x1, y1, col, w, a) {
+  const ang = Math.atan2(y1 - y0, x1 - x0);
+  ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = w; ctx.lineCap = 'round';
+  ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 12;
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1 - Math.cos(ang) * w * 1.5, y1 - Math.sin(ang) * w * 1.5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x1 - Math.cos(ang - .5) * w * 3, y1 - Math.sin(ang - .5) * w * 3);
+  ctx.lineTo(x1 - Math.cos(ang + .5) * w * 3, y1 - Math.sin(ang + .5) * w * 3); ctx.closePath(); ctx.fill(); ctx.restore();
+}
+function pin(x, y, label, col, a, t) {
+  if (a <= 0) return;
+  const bob = Math.sin(t * 3) * 6;
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y + bob - (1 - a) * 60);
+  for (let r = 0; r < 2; r++) { const ph = ((t * .8 + r * .5) % 1); ctx.strokeStyle = `rgba(255,255,255,${(1 - ph) * .9})`; ctx.lineWidth = 6; ctx.beginPath(); ctx.ellipse(0, 0, 40 + ph * 110, (40 + ph * 110) * .45, 0, 0, 7); ctx.stroke(); }
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 18; ctx.fillStyle = col; ctx.strokeStyle = '#fff'; ctx.lineWidth = 8;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.bezierCurveTo(-60, -70, -60, -150, 0, -150); ctx.bezierCurveTo(60, -150, 60, -70, 0, 0); ctx.fill(); ctx.stroke();
+  ctx.shadowBlur = 0; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, -100, 20, 0, 7); ctx.fill(); ctx.restore();
+  const sz = fitSize(label, 64, 900); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(label).width;
+  const lx = clamp(x, tw / 2 + 60, W - tw / 2 - 60);
+  pill(lx - tw / 2 - 30, y + bob - 270, tw + 60, sz + 36, 'rgba(10,18,32,.88)', 30, a); txt(label, lx, y + bob - 270 + (sz + 36) / 2, sz, '#fff', { a });
+}
+function card(x, y, w, h, title, sub, col, a, dy = 0) {
+  if (a <= 0) return;
+  ctx.save(); ctx.translate(0, dy * (1 - a)); pill(x, y, w, h, col, 44, a);
+  ctx.globalAlpha = a; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 6; rr(x, y, w, h, 44); ctx.stroke(); ctx.restore();
+  txt(title, x + w / 2, y + (sub ? h * .4 : h / 2) + dy * (1 - a), fitSize(title, 92, w - 60), '#fff', { a });
+  if (sub) txt(sub, x + w / 2, y + h * .76 + dy * (1 - a), fitSize(sub, 52, w - 60), '#e8f1ff', { a, w: 600 });
+}
+
+function drawFrame(t) {
+  const sk = sceneAt(t), s = scenes[sk], idx = order.indexOf(sk);
+  const segEnd = idx < order.length - 1 ? scenes[order[idx + 1]].start : TL.total;
+  const k = clamp((t - s.start) / Math.max(.5, segEnd - s.start));
+  const v = view(t);
+  ctx.drawImage(sat, v.sx, v.sy, v.sw, v.sh, 0, 0, W, H);
+  ctx.fillStyle = 'rgba(10,20,40,.25)'; ctx.fillRect(0, 0, W, H);
+
+  if (sk === 's1') {
+    waterTint(.16 + .06 * Math.sin(t * 2)); rain(t, 1);
+    pill(40, 200, 1000, 470, 'rgba(10,18,32,.62)', 48);
+    txt('ฝนแช่', W / 2, 320, 200, '#cfe8ff'); txt('น้ำท่วมแล้ว', W / 2, 545, 170, YEL);
+  }
+  if (sk === 's2') {
+    rain(t, .5);
+    pill(60, 200, 960, 640, 'rgba(10,18,32,.86)', 56);
+    txt('ประกาศกรมอุตุฯ', W / 2, 290, 74, '#fff'); txt('อากาศแปรปรวน', W / 2, 390, 84, YEL);
+    [9, 10, 11].forEach((d, i) => {
+      const a = ease((k - i * .12) * 4), x = 110 + i * 300, today = d === 10;
+      pill(x, 470, 260, 300, today ? '#2e7be4' : 'rgba(255,255,255,.14)', 34, a);
+      txt(String(d), x + 130, 590, 150, '#fff', { a }); txt('ธ.ค.', x + 130, 710, 54, '#dbe4f0', { a, w: 600, stroke: 0 });
+      if (today) txt('วันนี้', x + 130, 800, 56, YEL, { a });
+    });
+  }
+  if (sk === 's3') {
+    rain(t, .8); waterTint(.08);
+    pill(60, 200, 960, 600, 'rgba(10,18,32,.84)', 56);
+    txt('โอกาสฝนวันนี้', W / 2, 290, 78, '#fff');
+    txt(Math.round(40 * ease(k * 2.2)) + '%', W / 2, 500, 280, '#7fc4ff');
+    txt('กทม. และปริมณฑล', W / 2, 705, 64, '#dbe4f0', { w: 600, stroke: 0 });
+  }
+  if (sk === 's4') {
+    // ลมตะวันออกพาความชื้นจากทะเลเข้าฝั่ง
+    for (let i = 0; i < 5; i++) {
+      const ph = ((t * .45 + i * .2) % 1), y = 520 + i * 170, a = Math.sin(ph * Math.PI);
+      arrow(W + 60 - ph * 700, y, W - 160 - ph * 700, y + 10, '#9fd8ff', 18, a * ease(k * 4));
+    }
+    for (let i = 0; i < 3; i++) {
+      const ph = ((t * .4 + i * .33) % 1), x = 260 + i * 260, a = Math.sin(ph * Math.PI);
+      arrow(x, H - 260 - ph * 520, x + 10, H - 400 - ph * 520, '#9fd8ff', 18, a * ease((k - .35) * 4));
+    }
+    pill(60, 200, 960, 260, 'rgba(10,18,32,.84)', 50);
+    txt('ลมตะวันออก', W / 2, 270, 90, '#9fd8ff');
+    txt('+ ความชื้นจากทะเล = ฝน', W / 2, 385, 68, '#fff');
+    txt('ทะเลจีนใต้ →', W - 60, 1250, 56, '#cfe8ff', { align: 'right', a: ease(k * 4) });
+    txt('↑ อ่าวไทย', 80, 1330, 56, '#cfe8ff', { align: 'left', a: ease((k - .35) * 4) });
+  }
+  if (sk === 's5') {
+    pill(250, 1290, 580, 110, 'rgba(20,90,170,.9)', 55, ease(k * 3));
+    txt('ทะเล อ่าวไทย ↓', W / 2, 1345, 68, '#fff', { a: ease(k * 3) });
+    for (let i = 0; i < 4; i++) {
+      const ph = ((t * .35 + i * .25) % 1), x = 260 + i * 190, a = Math.sin(ph * Math.PI) * ease((k - .2) * 3);
+      arrow(x, 480 + ph * 520, x - 30, 620 + ph * 520, '#4fb3ff', 20, a);
+    }
+    pill(60, 200, 960, 250, 'rgba(10,18,32,.84)', 50);
+    txt('ที่ราบต่ำ ใกล้ทะเล', W / 2, 275, 86, YEL); txt('น้ำต้องรอสูบออก', W / 2, 385, 66, '#fff');
+  }
+  if (sk === 's6') {
+    const [x, y] = proj(v, P.suv[0], P.suv[1]); pin(x, y, 'สนามบินสุวรรณภูมิ', '#2e7be4', ease(k * 4), t);
+    pill(110, 230, 860, 300, 'rgba(10,18,32,.86)', 50, ease((k - .3) * 4));
+    txt('ชื่อเดิมที่คนเรียก', W / 2, 310, 62, '#dbe4f0', { a: ease((k - .3) * 4), w: 600, stroke: 0 });
+    txt('หนองงูเห่า', W / 2, 440, 140, YEL, { a: ease((k - .35) * 4) });
+  }
+  if (sk === 's7') {
+    waterTint(.1); rain(t, .45);
+    const [x, y] = proj(v, P.bph[0], P.bph[1]); pin(x, y, 'นิคมฯ บางพลี', RED, ease(k * 4), t);
+    pill(110, 230, 860, 270, 'rgba(10,18,32,.86)', 50);
+    txt('มีรายงานน้ำขัง', W / 2, 315, 96, '#7fc4ff'); txt('เช้านี้ 10 ธ.ค.', W / 2, 430, 66, '#fff');
+  }
+  if (sk === 's8') {
+    ctx.fillStyle = 'rgba(10,18,36,.6)'; ctx.fillRect(0, 0, W, H);
+    card(90, 200, 900, 230, 'เช็กเส้นทาง', 'ก่อนออกจากบ้าน', '#2e7be4', ease(k * 5), 60);
+    card(90, 470, 900, 230, 'อย่าขับฝ่าน้ำลึก', 'เลี่ยงถนนน้ำขัง', '#d9480f', ease((k - .25) * 5), 60);
+    card(90, 740, 900, 330, '1182', 'สายด่วนกรมอุตุฯ 24 ชม.', '#1f7a4d', ease((k - .55) * 5), 60);
+  }
+  if (sk === 's9') {
+    ctx.fillStyle = 'rgba(10,18,36,.6)'; ctx.fillRect(0, 0, W, H);
+    card(90, 260, 900, 440, 'น้ำขัง', '', '#2e7be4', ease(k * 3), 80);
+    card(90, 780, 900, 440, 'แห้งดี', '', '#2f9e44', ease((k - .12) * 3), 80);
+  }
+
+  // ป้ายช่อง + ซับไตเติล
+  pill(30, 40, 620, 80, 'rgba(10,18,32,.78)', 40); txt('เล่าไม่รู้บ้าง...รู้บ้าง', 60, 82, 46, '#fff', { align: 'left', stroke: 0 });
+  const chunks = s.text.split('|'), len = chunks.reduce((a, c) => a + c.length, 0);
+  const p = clamp((t - s.start) / Math.max(.5, s.end - s.start)); let acc = 0, ci = chunks.length - 1;
+  for (let i = 0; i < chunks.length; i++) { acc += chunks[i].length / len; if (p <= acc) { ci = i; break; } }
+  { const c = chunks[ci], sz = fitSize(c, 88, 980, 60); ctx.font = `700 ${sz}px Kanit`; const tw = ctx.measureText(c).width;
+    pill(W / 2 - tw / 2 - 36, 1440, tw + 72, sz + 56, 'rgba(8,14,28,.74)', 40); txt(c, W / 2, 1440 + (sz + 56) / 2 + 2, sz, '#fff'); }
+  // หมายเหตุข้อมูล
+  const notes = [SRC]; if (sk === 's1' || sk === 's7') notes.push(NEWS); if (sk === 's7') notes.push('ตำแหน่งหมุดโดยประมาณ');
+  const lines = notes.flatMap(n => wrap(n, 30, 940)); const bh = lines.length * 40 + 28, by = 1880 - bh - 30;
+  pill(40, by, 1000, bh, 'rgba(8,14,28,.8)', 26);
+  lines.forEach((l, i) => txt(l, 70, by + 34 + i * 40, 30, '#dbe4f0', { align: 'left', w: 600, stroke: 0 }));
+  txt('ภาพ: Esri World Imagery', W - 40, 1900, 22, 'rgba(255,255,255,.7)', { align: 'right', w: 600, stroke: 0 });
+}
+
+async function init() {
+  for (const [f, w] of [['Kanit-Bold.ttf', '700'], ['Kanit-SemiBold.ttf', '600']]) { const ff = new FontFace('Kanit', `url(${f})`, { weight: w }); await ff.load(); document.fonts.add(ff); }
+  TL = await (await fetch('/timeline.json')).json();
+  sat = new Image(); sat.src = 'sat.jpg'; await sat.decode();
+  TL.lines.forEach(l => { scenes[l.scene] = l; order.push(l.scene); });
+  window.TOTAL = TL.total;
+  window.renderAt = t => { drawFrame(t); return cv.toDataURL('image/jpeg', 0.92); };
+  window.DBG = () => ({});
+  window.READY = true;
+}
+init();
+</script></body></html>
