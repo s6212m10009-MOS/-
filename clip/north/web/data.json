@@ -1,0 +1,6 @@
+{
+ "status": "placeholder",
+ "note": "ร่าง: ค่า PM2.5 รายจังหวัดเป็นค่าตัวอย่างสำหรับทดสอบภาพเท่านั้น ยังไม่ใช่ข้อมูล Air4Thai จริง ต้องแทนที่ก่อนเผยแพร่ (เข้า air4thai.pcd.go.th จากเครื่องนี้ไม่ได้)",
+ "unit": "มคก./ลบ.ม.",
+ "pm25": {"Chiang Mai": 44.0, "Lamphun": 39.5, "Lampang": 33.0, "Phrae": 27.5, "Nan": 21.0, "Phayao": 30.5, "Chiang Rai": 36.0, "Mae Hong Son": 24.5, "Uttaradit": 18.0}
+}

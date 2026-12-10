@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8">
+<style>
+@font-face{font-family:Kanit;font-weight:700;src:url(Kanit-Bold.ttf)}
+@font-face{font-family:Kanit;font-weight:600;src:url(Kanit-SemiBold.ttf)}
+html,body{margin:0;background:#000}canvas{display:block;position:absolute;left:0;top:0}
+</style></head>
+<body><canvas id="gl" width="1080" height="1920"></canvas><canvas id="out" width="1080" height="1920"></canvas>
+<script type="module">
+// คลิป "ฝุ่น PM2.5 ภาคเหนือ" — แผนที่ภูมิประเทศ 3 มิติ + ขอบเขตจังหวัด + กล้องเคลื่อนตามฉาก
+// window.renderAt(t) วาดเฟรมที่เวลา t วินาที (ใช้ตอนเรนเดอร์)
+import * as THREE from './three.module.js';
+const W = 1080, H = 1920;
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const ramp = (t, a, d) => ease((t - a) / d);
+const lerp = (a, b, k) => a + (b - a) * k;
+
+const [TL, PV, DATA, demBuf] = await Promise.all([
+  fetch('../timeline.json').then(r => r.json()), fetch('provinces.json').then(r => r.json()),
+  fetch('data.json').then(r => r.json()), fetch('dem512.f32').then(r => r.arrayBuffer())]);
+const META = PV.meta, dem = new Float32Array(demBuf), N = 512;
+const SZ = META.S / 10;           // 1 หน่วย = 10 กม.
+const EX = 9;                     // ขยายความสูง 9 เท่า ให้เห็นภูเขาชัด
+const Y = h => Math.max(h, -60) / 10000 * EX;
+const sc = Object.fromEntries(TL.lines.map(l => [l.scene, l]));
+const st = k => sc[k].start, en = k => sc[k].end, T = TL.total;
+
+// พิกัด
+const nT = 2 ** META.z;
+function uvOf(lon, lat) {
+  const x = (lon + 180) / 360 * nT, y = (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * nT;
+  return [(x - META.x0) / META.N, (y - META.y0) / META.N];
+}
+function hAtUV(u, v) {
+  const x = clamp(u) * (N - 1), y = clamp(v) * (N - 1), i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
+  const g = (a, b) => dem[Math.min(N - 1, b) * N + Math.min(N - 1, a)];
+  return lerp(lerp(g(i, j), g(i + 1, j), fx), lerp(g(i, j + 1), g(i + 1, j + 1), fx), fy);
+}
+const W3 = (u, v, dy = 0) => new THREE.Vector3((u - .5) * SZ, Y(hAtUV(u, v)) + dy, (v - .5) * SZ);
+
+// สีตามเกณฑ์ PM2.5 ของไทย (มคก./ลบ.ม. เฉลี่ย 24 ชม.)
+const AQ = [[15, '#3fa9f5', 'ดีมาก'], [25, '#34c759', 'ดี'], [37.5, '#ffd60a', 'ปานกลาง'], [75, '#ff9f0a', 'เริ่มมีผลต่อสุขภาพ'], [1e9, '#ff3b30', 'มีผลต่อสุขภาพ']];
+const aq = v => AQ.find(a => v <= a[0]);
+const NORTH = PV.provinces.filter(p => p.north);
+
+// ---------------------------------------------------------------- three
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gl'), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false); renderer.outputColorSpace = THREE.SRGBColorSpace;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, W / H, 0.05, 2000);
+{
+  const c = document.createElement('canvas'); c.width = 4; c.height = 512; const g = c.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 0, 512); gr.addColorStop(0, '#5b6f86'); gr.addColorStop(.6, '#b9a98f'); gr.addColorStop(1, '#d8c7a6');
+  g.fillStyle = gr; g.fillRect(0, 0, 4, 512); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; scene.background = t;
+}
+const SUN = new THREE.Vector3(-.5, .55, .45).normalize();
+
+// ภาพทับ: R,G,B = สีเติมจังหวัด, A = ความเข้ม  /  เส้นขอบแยกอีกภาพ  /  หน้ากากภาคเหนือ
+function drawRings(g, p, S) { g.beginPath(); for (const r of p.rings) { r.forEach(([u, v], i) => i ? g.lineTo(u * S, v * S) : g.moveTo(u * S, v * S)); g.closePath(); } }
+const OS = 2048;
+function makeTex(fn) { const c = document.createElement('canvas'); c.width = c.height = OS; fn(c.getContext('2d')); const t = new THREE.CanvasTexture(c); t.anisotropy = 8; return t; }
+const fillTex = makeTex(g => { for (const p of NORTH) { const v = DATA.pm25[p.en]; if (v == null) continue; g.fillStyle = aq(v)[1]; drawRings(g, p, OS); g.fill('evenodd'); } });
+const lineTex = makeTex(g => {
+  g.lineJoin = 'round'; g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 2.2; for (const p of PV.provinces) { drawRings(g, p, OS); g.stroke(); }
+  g.strokeStyle = 'rgba(255,255,255,1)'; g.lineWidth = 5; for (const p of NORTH) { drawRings(g, p, OS); g.stroke(); }
+});
+const maskTex = makeTex(g => { g.fillStyle = '#fff'; g.filter = 'blur(18px)'; for (const p of NORTH) { drawRings(g, p, OS); g.fill('evenodd'); } });
+
+const sat = await new THREE.TextureLoader().loadAsync('sat.jpg');
+sat.colorSpace = THREE.SRGBColorSpace; sat.anisotropy = 8;
+const geo = new THREE.PlaneGeometry(SZ, SZ, N - 1, N - 1); geo.rotateX(-Math.PI / 2);
+const aH = new Float32Array(N * N); const pos = geo.attributes.position;
+for (let i = 0; i < N * N; i++) { pos.setY(i, Y(dem[i])); aH[i] = dem[i]; }
+geo.setAttribute('aH', new THREE.BufferAttribute(aH, 1)); geo.computeVertexNormals();
+const U = {
+  uSat: { value: sat }, uFill: { value: fillTex }, uLine: { value: lineTex }, uMask: { value: maskTex },
+  uFog: { value: 1e-5 }, uFillA: { value: 0 }, uLineA: { value: 0 }, uHaze: { value: 0 }, uDim: { value: 0 }, uTime: { value: 0 },
+  uCam: { value: new THREE.Vector3() }, uSun: { value: SUN },
+};
+scene.add(new THREE.Mesh(geo, new THREE.ShaderMaterial({
+  uniforms: U, extensions: { derivatives: true },
+  vertexShader: `attribute float aH; varying float vH; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+    void main(){ vH=aH; vUv=uv; vN=normal; vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`,
+  fragmentShader: `uniform sampler2D uSat,uFill,uLine,uMask; uniform float uFog,uFillA,uLineA,uHaze,uDim,uTime; uniform vec3 uCam,uSun;
+    varying float vH; varying vec2 vUv; varying vec3 vN; varying vec3 vW;
+    float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+    float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+    void main(){
+      vec3 n=normalize(vN); float dif=max(dot(n,uSun),0.);
+      vec2 tuv=vec2(vUv.x,1.-vUv.y);                       // พิกัดภาพทับ (บน=0)
+      vec3 s=texture2D(uSat,vUv).rgb; float g=dot(s,vec3(.299,.587,.114)); s=mix(vec3(g),s,1.2)*1.2;
+      vec3 col=s*(.35+1.0*dif);
+      float m=texture2D(uMask,tuv).r;
+      col*=1.-uDim*(1.-m)*.55;                               // นอกภาคเหนือมืดลง
+      vec4 f=texture2D(uFill,tuv); col=mix(col,f.rgb*(.55+.6*dif),f.a*uFillA*.62);
+      float hz=clamp((900.-vH)/700.,0.,1.)*m;                // ฝุ่นค้างในที่ต่ำ (แอ่ง)
+      float nz=noise(vW.xz*.9+uTime*.08)*.6+noise(vW.xz*3.1-uTime*.05)*.4;
+      col=mix(col,vec3(.78,.66,.5),clamp(hz*(.55+.5*nz),0.,1.)*uHaze);
+      float l=texture2D(uLine,tuv).a; col=mix(col,vec3(1.),l*uLineA*.9);
+      float d=length(vW-uCam); col=mix(col,vec3(.8,.73,.62),clamp(1.-exp(-d*d*uFog),0.,.6));
+      gl_FragColor=vec4(col,1.);
+      #include <colorspace_fragment>
+    }`,
+})));
+
+// ---------------------------------------------------------------- กล้อง
+// คีย์: [เวลา, [u,v] เป้า, ระยะ, มุมรอบ (0 = มองจากทิศใต้ขึ้นเหนือ, -90 = จากตะวันตก), มุมก้ม]
+const CM = uvOf(98.985, 18.79), NC = [.34, .32], TH = [.47, .52];
+const C = Object.fromEntries(NORTH.map(p => [p.en, p.c]));
+const K = [
+  [0,            CM, 16,  -105, 11],      // s1 มุมต่ำจากดอยสุเทพ มองลงเมืองเชียงใหม่
+  [st('s1') + 4.3, CM, 10.5, -78, 15],     //    ดันกล้องเข้า + หมุนนิด
+  [st('s2') + 1.6, TH, 150,  -10, 86],    // s2 ถอยสุดขึ้นฟ้า มองลงทั้งประเทศ
+  [en('s2') - .2,  NC, 95,  0, 80],      //    เลื่อนขึ้นเหนือ ยังมองลงตรงๆ
+  [st('s3') + 2.6, NC, 62,   12, 38],     // s3 เอียงกล้องลง เห็นแนวเขา
+  [en('s3'),       C['Chiang Mai'], 34, 28, 26],
+  [st('s4') + 2.2, CM, 17,   45, 20],     // s4 โคจรรอบแอ่งเชียงใหม่
+  [en('s4'),       CM, 15,  -35, 17],
+  [st('s5') + 1.2, C['Mae Hong Son'], 22, -30, 42],  // s5 บินไล่จังหวัด
+  [st('s5') + 2.7, C['Chiang Mai'], 22, -10, 42],
+  [st('s5') + 4.2, C['Lampang'], 22, 10, 42],
+  [st('s5') + 5.7, C['Nan'], 24, 25, 42],
+  [st('s5') + 7.2, C['Chiang Rai'], 24, 15, 44],
+  [st('s6') + 1.8, NC, 72, -5, 58],       // s6 ถอยขึ้นสูง ภาพรวมสีจังหวัด
+  [en('s6'),       NC, 70, 8, 56],
+  [st('s7') + 2.0, NC, 85, 18, 52],       // s7 กว้างสุด มุมเฉียง
+  [T,              NC, 95, 24, 50],
+];
+function camAt(t) {
+  let i = 0; while (i < K.length - 2 && t > K[i + 1][0]) i++;
+  const k0 = K[Math.max(0, i - 1)], k1 = K[i], k2 = K[i + 1], k3 = K[Math.min(K.length - 1, i + 2)];
+  const u = ease(clamp((t - k1[0]) / (k2[0] - k1[0])));
+  const cr = (p0, p1, p2, p3) => 0.5 * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u + (-p0 + 3 * p1 - 3 * p2 + p3) * u * u * u);
+  const lin = (a, b) => lerp(a, b, u);
+  return {
+    uv: [lin(k1[1][0], k2[1][0]), lin(k1[1][1], k2[1][1])],
+    dist: Math.exp(lin(Math.log(k1[2]), Math.log(k2[2]))),     // ซูมแบบ log ให้ดูเป็นธรรมชาติ
+    az: cr(k0[3], k1[3], k2[3], k3[3]), el: lin(k1[4], k2[4]),
+  };
+}
+function placeCamera(t) {
+  const c = camAt(t), A = c.az * Math.PI / 180, E = c.el * Math.PI / 180, tg = W3(c.uv[0], c.uv[1]);
+  camera.position.set(tg.x + c.dist * Math.cos(E) * Math.sin(A), tg.y + c.dist * Math.sin(E), tg.z + c.dist * Math.cos(E) * Math.cos(A));
+  const cu = camera.position.x / SZ + .5, cv = camera.position.z / SZ + .5, gy = Y(hAtUV(cu, cv)) + .25;
+  if (camera.position.y < gy) camera.position.y = gy;                    // กันกล้องมุดเขา
+  camera.lookAt(tg); camera.updateMatrixWorld(); U.uCam.value.copy(camera.position);
+  U.uFog.value = 4e-4 / (c.dist * c.dist);                               // หมอกตามระยะซูม ไม่ให้ภาพไกลซีด
+  return c;
+}
+
+// ---------------------------------------------------------------- 2D
+const ctx = document.getElementById('out').getContext('2d');
+await document.fonts.load('700 100px Kanit'); await document.fonts.load('600 60px Kanit');
+const proj = v => { const p = v.clone().project(camera); return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H, p.z < 1 && p.z > -1]; };
+function txt(s, x, y, size, color = '#fff', o = {}) {
+  if ((o.a ?? 1) <= .01) return;
+  ctx.save(); ctx.globalAlpha = clamp(o.a ?? 1); ctx.font = `${o.w || 700} ${size}px Kanit`; ctx.textAlign = o.align || 'center'; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; if (o.stroke !== 0) { ctx.lineWidth = size * .16; ctx.strokeStyle = 'rgba(10,10,14,.9)'; ctx.strokeText(s, x, y); }
+  ctx.fillStyle = color; ctx.fillText(s, x, y); ctx.restore();
+}
+function pill(x, y, w, h, fill, a = 1, r = 26) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = fill; ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); ctx.restore(); }
+
+function captions(t) {
+  for (const l of TL.lines) {
+    const a = Math.min(ramp(t, l.start - .15, .3), 1 - ramp(t, l.end + .1, .3)); if (a <= 0) continue;
+    const parts = l.text.split('|');
+    parts.forEach((s, i) => {
+      const k = ramp(t, l.start - .15 + i * .35, .35); let size = i === 0 ? 92 : 70;
+      ctx.font = `700 ${size}px Kanit`; while (ctx.measureText(s).width > W - 110) { size -= 2; ctx.font = `700 ${size}px Kanit`; }
+      txt(s, W / 2, 1290 + i * 112 + (1 - k) * 30, size, i === 0 ? '#ffe08a' : '#fff', { a: a * k });
+    });
+  }
+}
+function provinceLabels(t) {
+  const a = Math.min(ramp(t, st('s5') - .3, .6), 1 - ramp(t, en('s6') + .3, .5)); if (a <= 0) return;
+  const c = camAt(t);
+  let near = null, best = 1e9;
+  for (const p of NORTH) { const d = Math.hypot(p.c[0] - c.uv[0], p.c[1] - c.uv[1]); if (d < best) { best = d; near = p; } }
+  for (const p of NORTH) {
+    const v = DATA.pm25[p.en]; if (v == null) continue;
+    const [x, y, ok] = proj(W3(p.c[0], p.c[1], .3)); if (!ok || x < -100 || x > W + 100 || y < 0 || y > H) continue;
+    const act = p === near && t < en('s5') + .2, sz = act ? 1.25 : .9, col = aq(v)[1];
+    const bw = 230 * sz, bh = 120 * sz;
+    pill(x - bw / 2, y - bh - 34 * sz, bw, bh, 'rgba(14,16,22,.82)', a);
+    pill(x - bw / 2, y - bh - 34 * sz, 18 * sz, bh, col, a, 8);
+    txt(p.th, x + 8 * sz, y - bh - 4 * sz, 40 * sz, '#fff', { a, w: 600, stroke: 0 });
+    txt(v.toFixed(1), x + 8 * sz, y - 56 * sz, 50 * sz, col, { a, stroke: 0 });
+    ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 9 * sz, 0, 7); ctx.fill(); ctx.restore();
+  }
+  // เส้นขอบจังหวัดที่กล้องกำลังดู เรืองแสง
+  if (near && t < en('s5') + .2) {
+    ctx.save(); ctx.globalAlpha = a * .95; ctx.strokeStyle = aq(DATA.pm25[near.en])[1]; ctx.lineWidth = 7; ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 22;
+    ctx.beginPath();
+    for (const r of near.rings) { r.forEach(([u, v], i) => { const [x, y] = proj(W3(u, v, .05)); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); }
+    ctx.stroke(); ctx.restore();
+  }
+}
+function legend(t) {
+  const a = Math.min(ramp(t, st('s5'), .5), 1 - ramp(t, en('s6'), .5)); if (a <= 0) return;
+  const x0 = 70, y0 = 250, w = 188;
+  AQ.forEach((q, i) => { pill(x0 + i * w, y0, w - 8, 26, q[1], a, 8); });
+  ['0', '15', '25', '37.5', '75'].forEach((s, i) => txt(s, x0 + i * w, y0 + 56, 32, '#fff', { a, w: 600 }));
+  txt('PM2.5 เฉลี่ย 24 ชม. (มคก./ลบ.ม.)', W / 2, y0 - 40, 36, '#fff', { a, w: 600 });
+}
+function provinceNames(t) {    // s2: ชื่อ 9 จังหวัดตอนมองจากบน
+  const a = Math.min(ramp(t, st('s2') + 1.4, .6), 1 - ramp(t, st('s3') + 1.5, .6)); if (a <= 0) return;
+  NORTH.forEach((p, i) => { const k = a * ramp(t, st('s2') + 1.4 + i * .12, .3); const [x, y, ok] = proj(W3(p.c[0], p.c[1])); if (ok) txt(p.th, x, y, 34, '#fff', { a: k, w: 600 }); });
+  const [bx, by, ok] = proj(W3(...uvOf(100.5, 13.75))); if (ok) { txt('กรุงเทพฯ', bx, by - 28, 30, '#fff', { a, w: 600 }); ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(bx, by, 7, 0, 7); ctx.fill(); ctx.restore(); }
+}
+function dustParticles(t, a) {
+  if (a <= 0) return; ctx.save();
+  for (let i = 0; i < 160; i++) {
+    const r1 = Math.sin(i * 12.9898) * 43758.5453 % 1, r2 = Math.sin(i * 78.233) * 12345.678 % 1;
+    const x = ((Math.abs(r1) * W + t * (12 + 18 * Math.abs(r2))) % (W + 40)) - 20, y = (Math.abs(r2) * H + Math.sin(t * .7 + i) * 18);
+    ctx.globalAlpha = a * (.15 + .3 * Math.abs(r2)); ctx.fillStyle = '#e7d6b8'; ctx.beginPath(); ctx.arc(x, y, 1.5 + 3 * Math.abs(r1), 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+function topBar(t) {
+  pill(0, 0, W, 170, 'rgba(10,10,14,.55)', 1, 0);
+  txt('ฝุ่น PM2.5 ภาคเหนือ', 60, 88, 62, '#fff', { align: 'left', stroke: 0 });
+  txt('10 ธ.ค. 2569', W - 60, 88, 44, '#ffe08a', { align: 'right', w: 600, stroke: 0 });
+  if (DATA.status === 'placeholder') { pill(W / 2 - 330, 1790, 660, 64, 'rgba(200,30,30,.9)', 1, 16); txt('ร่าง: ตัวเลขเป็นค่าตัวอย่าง ยังไม่ใช่ข้อมูลจริง', W / 2, 1822, 34, '#fff', { w: 600, stroke: 0 }); }
+  txt('ภาพ: Esri World Imagery · ความสูง: AWS Terrain Tiles (ขยาย 9 เท่า) · ขอบเขต: thailand.json', W / 2, 1890, 24, 'rgba(255,255,255,.75)', { w: 600, stroke: 0 });
+}
+
+window.renderAt = function (t) {
+  U.uTime.value = t;
+  U.uLineA.value = Math.min(ramp(t, st('s2') + .8, 1), 1 - .5 * ramp(t, st('s4'), 1)) + .5 * ramp(t, st('s5'), .8);
+  U.uDim.value = ramp(t, st('s2') + 1.5, 1.2);
+  U.uHaze.value = Math.max(1 - ramp(t, st('s2'), 1.2), ramp(t, st('s4'), 1.6) * (1 - ramp(t, st('s5'), 1)) , .25 * ramp(t, st('s5'), 1));
+  U.uFillA.value = ramp(t, st('s5'), 1);
+  const cam = placeCamera(t); U.uLineA.value *= clamp(cam.dist / 45, .35, 1);   // ซูมใกล้ เส้นขอบจางลง
+  renderer.render(scene, camera);
+  ctx.clearRect(0, 0, W, H);
+  dustParticles(t, Math.max(1 - ramp(t, st('s2'), .8), ramp(t, st('s4') + .5, 1) * (1 - ramp(t, st('s5'), .6))));
+  provinceNames(t); provinceLabels(t); legend(t); topBar(t); captions(t);
+  const g = document.getElementById('gl'); ctx.save(); ctx.globalCompositeOperation = 'destination-over'; ctx.drawImage(g, 0, 0); ctx.restore();
+};
+window.READY = true;
+window.renderAt(+(new URLSearchParams(location.search).get('t') || 0));
+</script></body></html>
